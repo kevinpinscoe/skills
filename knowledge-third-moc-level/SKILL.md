@@ -7,18 +7,18 @@ disable-model-invocation: true
 
 # Create Third-Level MOC
 
-> Opens a chooser popup to select a first-level MOC and then a second-level parent under it (or, as a fallback, two sequential numbered lists), then asks for a further focus area within that subtopic, looks up a deeper LCC classification if one exists, and writes the third-level MOC in both knowledge vaults.
+> Opens a chooser popup to select a first-level MOC and then a second-level parent under it (or, as a fallback, two sequential numbered lists), then asks for a further focus area within that subtopic, and writes the third-level MOC in both knowledge vaults.
 
 ## How This Skill Chains
 
-The parent is chosen in **Step 1**. Claude runs `km-moc-popup --depth 2`, which opens the keyboard-driven `km-moc-chooser` in a tmux popup over this pane. The human picks a first-level MOC and a second-level MOC under it in one pass, and the validated pair comes straight back. Where no popup is possible, the skill falls back to two inline Python numbered lists, in Steps 1 and 3: Claude presents each list and the human picks a number. There is no separate launcher. The entire flow — chooser 1 → chooser 2 → focus area question → LCC lookup → file creation → map regeneration and verification — happens in one sequential Claude session.
+The parent is chosen in **Step 1**. Claude runs `km-moc-popup --depth 2`, which opens the keyboard-driven `km-moc-chooser` in a tmux popup over this pane. The human picks a first-level MOC and a second-level MOC under it in one pass, and the validated pair comes straight back. Where no popup is possible, the skill falls back to two inline Python numbered lists, in Steps 1 and 3: Claude presents each list and the human picks a number. There is no separate launcher. The entire flow — chooser 1 → chooser 2 → focus area question → file creation → map regeneration and verification — happens in one sequential Claude session.
 
 ## Prerequisites
 
 - `~/Projects/private/knowledge-management-practice` cloned (it provides `km-moc-popup` and
   `km-moc-chooser`). No push access is needed: this skill creates the MOC locally and commits nothing
 - Each vault's `scripts/create-moc-map.sh` (it regenerates that vault's `moc-map.md`)
-- Both vaults hold the same MOC hierarchy, with at least one first-level and one second-level MOC (the Step 9 preflight checks the vaults agree)
+- Both vaults hold the same MOC hierarchy, with at least one first-level and one second-level MOC (the Step 8 preflight checks the vaults agree)
 - Both vaults must have `templates/moc-note-template.md`
 - Python 3 available (`python3`)
 - For the chooser popup (optional; without it Steps 1 and 3 use numbered lists): the session
@@ -32,7 +32,6 @@ The parent is chosen in **Step 1**. Claude runs `km-moc-popup --depth 2`, which 
 | `PARENT_MOC` | The second-level MOC this lives under | _(resolved in Step 1: chooser popup `SECOND_SLUG`; or Step 3 in the fallback)_ |
 | `FOCUS_AREA` | The further subdivision or focus area within the parent subtopic | _(asked after parent is chosen)_ |
 | `DISPLAY_TITLE` | Title as it should appear in parent MOC links | _(asked after focus area is known)_ |
-| `LCC_CODE` | Classification code — deeper than parent if one exists, otherwise reuse parent's | _(derived via lookup)_ |
 
 ## Background: What These Vaults Are
 
@@ -50,7 +49,6 @@ A parent MOC lists its children in a `## Child MOCs`, `## Second-level MOCs`, or
 Path: `~/KnowledgeVault/PKM/`
 
 - `moc/` — all MOC files at all levels; source of truth for both choosers
-- `lcc/` — LCC outline files (`lcco-a.md` through `lcco-z.md`) for classification lookup
 - `home.md` — **do not modify**; only first-level MOCs appear there
 
 Template (`templates/moc-note-template.md`):
@@ -60,9 +58,6 @@ title: "{{title}}"
 aliases:
   - "moc {{title}}"
 type: moc
-classification:
-classification_label:
-classification_source: lcc
 primary_moc:
 related_mocs: []
 tags: []
@@ -89,21 +84,16 @@ updated: {{date}}
 Path: `~/PCM/PCM/`
 
 - `moc/` — holds the same MOC hierarchy as the KnowledgeVault
-- `lcc/` — `~/PCM/PCM/lcc/` is a symlink to the canonical `~/KnowledgeVault/PKM/lcc/`; either path works for lookups
 - `home.md` — **do not modify**
 
 Template (`templates/moc-note-template.md`) — identical to the KnowledgeVault's. It already
-carries the classification fields, `primary_moc`, and a `## Child MOCs` section, so there is
-nothing extra to add:
+carries `primary_moc` and a `## Child MOCs` section, so there is nothing extra to add:
 ```yaml
 ---
 title: "{{title}}"
 aliases:
   - "moc {{title}}"
 type: moc
-classification:
-classification_label:
-classification_source: lcc
 primary_moc:
 related_mocs: []
 tags: []
@@ -163,7 +153,7 @@ The rules that still hold:
   the authority when they disagree. If their maps differ, stop and report it.
 - **The vault maps are the hierarchy.** The chooser reads `$PKM_VAULT/moc-map.md` (`--map`),
   not the shared reference map, so a locally created MOC can be chosen as a parent. The
-  preflight (Step 9) proves the two vault maps are identical, so PKM's is the shared one.
+  preflight (Step 8) proves the two vault maps are identical, so PKM's is the shared one.
 - **Maps are generated, never hand-edited.** Each vault's `moc-map.md` is rewritten only by
   `<vault>/scripts/create-moc-map.sh --strict`, which always targets its own vault.
 - **Edit only what this MOC needs.** The new `moc/<slug>.md`, one line (and the `updated:`
@@ -191,7 +181,7 @@ interactive prompts in the numbered Instructions:
 
 - **No questions.** Do not pause for human input. The root directive's confirmation
   requirement is waived for this automated invocation — it declares itself unattended.
-- **Skip the terminal tab naming** (before Step 1 and in Step 15) — this runs headlessly
+- **Skip the terminal tab naming** (before Step 1 and in Step 14) — this runs headlessly
   from a script, not in Kevin's own interactive terminal.
 - **Parameters** (read from the invoking prompt):
   - `MOC_NAME` — the focus area. Use it as `FOCUS_AREA` (Step 5).
@@ -200,19 +190,16 @@ interactive prompts in the numbered Instructions:
     defaults.
   - `PARENT_SLUG` — the **second-level** parent MOC's filename slug.
 - **Skip Steps 1 and 3 (both choosers): open neither the popup nor the numbered lists.** The second-level parent is `PARENT_SLUG`; read
-  its frontmatter per Step 4 (title, classification, classification_label).
+  its frontmatter per Step 4 (title).
 - **Slug** — lowercase-hyphenate `MOC_NAME` per Step 7.
-- **LCC classification (Step 8)** — search for a deeper class, then **auto-select the best
-  match without asking**, reusing the parent's classification if none clearly fits. Do not
-  block on ambiguity. Apply the verification rule in Step 8 to any code the local outline does
-  not list. If that code cannot be confirmed, use the most specific confirmed class or the
-  parent's class, and state this in the final report.
-- **Execute Steps 9–15 exactly as written** — the local preflight, both vault files, the parent MOC in both vaults, the map regeneration and the verification. Do **not** modify `home.md`.
-- **Step 14 (verification) is never skipped.** If any check fails, do not retry by editing
+- **No classification.** Ignore any instruction in the invoking prompt to choose or write a
+  classification; new MOCs carry none.
+- **Execute Steps 8–14 exactly as written** — the local preflight, both vault files, the parent MOC in both vaults, the map regeneration and the verification. Do **not** modify `home.md`.
+- **Step 13 (verification) is never skipped.** If any check fails, do not retry by editing
   other files; stop and report it.
-- **Skip Step 16** (the interactive offer to create a note).
+- **Skip Step 15** (the interactive offer to create a note).
 - **Final line** — after the completion report, print exactly `MOC-CREATED <slug>` on its
-  own line **only** when every Step 14 check passed. Otherwise print `MOC-FAILED <slug>`. The
+  own line **only** when every Step 13 check passed. Otherwise print `MOC-FAILED <slug>`. The
   navigator repeats the local reachability check itself before it reports success.
 
 When invoked interactively (no parameters in the prompt), ignore this section and follow
@@ -314,25 +301,21 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
            continue  # belongs to a different first-level MOC
        title_m = re.search(r'^title:\s*"?([^"\n]+)"?', fm, re.MULTILINE)
        title = title_m.group(1).strip() if title_m else fname[:-3]
-       class_m = re.search(r'^classification:[ \t]*(\S.*)?$', fm, re.MULTILINE)
-       cls = class_m.group(1).strip() if class_m and class_m.group(1) else ""
-       results.append((fname[:-3], title, cls))
+       results.append((fname[:-3], title))
 
    if not results:
        print("No second-level MOCs found under this parent. Create one first with the second-moc-level skill.")
    else:
-       for i, (slug, title, cls) in enumerate(results, 1):
-           print(f"{i}. {title}  (classification: {cls}, file: {slug})")
+       for i, (slug, title) in enumerate(results, 1):
+           print(f"{i}. {title}  ({slug})")
    ```
 
    If the output reports no second-level MOCs under that parent, stop and tell the human to run the `second-moc-level` skill first.
 
-   Otherwise, present the numbered list and ask: "Which second-level MOC is the parent for this new third-level MOC? Enter the number." Wait for their answer. Record the selected second-level MOC's **slug**, **title**, **classification code**, and **classification_label**.
+   Otherwise, present the numbered list and ask: "Which second-level MOC is the parent for this new third-level MOC? Enter the number." Wait for their answer. Record the selected second-level MOC's **slug** and **title**.
 
 4. **Read the second-level MOC's frontmatter** — Open `$PKM_VAULT/moc/<parent-slug>.md` and extract:
    - `title` — the parent's display title
-   - `classification` — the parent's LCC code (baseline for this MOC)
-   - `classification_label` — the parent's LCC label
 
 5. **Ask for the focus area** — Ask: "What further focus area or subdivision within **[Parent Title]** do you want to map?" Wait for their answer. This becomes the subject of the new third-level MOC.
 
@@ -340,17 +323,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
 7. **Determine the filename slug** — Convert the focus area to a lowercase, hyphen-separated slug. Example: "Package Managers" → `package-managers`.
 
-8. **Search for a deeper LCC classification** — Read the relevant LCC outline file from `$PKM_VAULT/lcc/` starting from the parent's LCC class. Look for a sub-class that more precisely matches the focus area.
-
-   **If a more specific sub-class exists**: use it.
-
-   **If no more specific sub-class fits**: reuse the parent's classification code and label unchanged. Do not force a classification that doesn't fit.
-
-   **Verify any code the local outline does not list.** The outline stops at broad ranges. Before proposing or assigning a more specific code, check it against the full Library of Congress schedule. If the schedule is not available, use the call numbers on matching records in the LC Catalog (https://catalog.loc.gov/). Never assign such a code from memory. Tell the human which source confirmed it. If it cannot be confirmed, say so and offer only confirmed classes.
-
-   Call out ambiguities before confirming. Ask: "Which classification best matches your intent: [list candidates]?" Wait for confirmation.
-
-9. **Get today's date and run the local preflight** — Run `date +%Y-%m-%d`. Then, before
+8. **Get today's date and run the local preflight** — Run `date +%Y-%m-%d`. Then, before
    writing any file:
 
    ```bash
@@ -373,24 +346,23 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
    - **The two maps differ** (`cmp` fails): the vaults disagree about the hierarchy. Stop and
      report the difference (`diff` the two maps). Never resolve it by choosing one vault.
    - **Something is already staged** in either repository: record the list. This skill stages
-     nothing, so the same list must still be staged, and nothing more, at Step 14.
+     nothing, so the same list must still be staged, and nothing more, at Step 13.
 
    Pending unstaged edits and a lagging shared reference map are expected. Neither is a reason
    to stop.
 
-10. **Create the KnowledgeVault MOC file** — Write `$PKM_VAULT/moc/<slug>.md`:
+9. **Create the KnowledgeVault MOC file** — Write `$PKM_VAULT/moc/<slug>.md`:
    Start from the vault's own `templates/moc-note-template.md` (read the file; the copy in the
    Background above is for orientation and may be out of date). Keep every section and comment
    line it has, including `## Child MOCs` with `None yet.`, and write lists in block style
    (`tags:` then `  - moc`), never `["moc"]`.
+   The vault template may still carry `classification`, `classification_label` and
+   `classification_source` keys. Omit all three: new MOCs carry none of them.
 
    Fill in:
     - `title`: the display title
     - `aliases`: `["moc <title lowercase>"]`
     - `type`: `moc`
-    - `classification`: confirmed LCC code (deeper or reused)
-    - `classification_label`: LCC label
-    - `classification_source`: `lcc`
     - `primary_moc`: the second-level parent's slug
     - `related_mocs`: list with the second-level parent's **slug**, quoted — not its display title
     - `tags`: a block list with `moc`
@@ -400,17 +372,14 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
       (this is the deepest level, so it stays empty), `## Notes` with `- [[]]`, then
       `## Related MOCs` linking back to the parent
 
-11. **Create the PCM MOC file** — Write `$PCM_VAULT/moc/<slug>.md` with the same content. The PCM
-    template already carries these fields, so this is the shape to fill in, not fields to add:
+10. **Create the PCM MOC file** — Write `$PCM_VAULT/moc/<slug>.md` with the same content,
+    omitting the same keys. This is the shape to fill in:
     ```yaml
     ---
     title: "..."
     aliases:
       - "moc ..."
     type: moc
-    classification: ...
-    classification_label: "..."
-    classification_source: lcc
     primary_moc: <parent-slug>
     related_mocs:
       - "<parent-slug>"
@@ -421,7 +390,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     ---
     ```
 
-12. **Update the parent MOC in both vaults** — In each vault, open `moc/<parent-slug>.md`:
+11. **Update the parent MOC in both vaults** — In each vault, open `moc/<parent-slug>.md`:
     - Find a section named `## Child MOCs`, `## Third-level MOCs`, or similar. If no such
       section exists, add one immediately **before `## Notes`** — `rules/moc-section-order.md` in
       the PCM vault fixes the order as Overview → Child MOCs → Notes → Related MOCs, and it takes
@@ -431,7 +400,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     - Update the `updated:` frontmatter field to today's date.
     - If the parent MOC is missing from either vault, stop: the vaults have diverged. Never create a stub in one vault.
 
-13. **Regenerate each vault's map** — with that vault's own script (it defaults to its own vault, so it runs from any directory):
+12. **Regenerate each vault's map** — with that vault's own script (it defaults to its own vault, so it runs from any directory):
 
     ```bash
     bash "$PKM_VAULT/scripts/create-moc-map.sh" --strict
@@ -439,10 +408,10 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     git -C "$PKM_REPO" diff -- "$PKM_VAULT/moc-map.md"; git -C "$PCM_REPO" diff -- "$PCM_VAULT/moc-map.md"
     ```
 
-    Because Step 9 proved both maps were current, the only new lines are this MOC's, plus any
+    Because Step 8 proved both maps were current, the only new lines are this MOC's, plus any
     earlier local MOCs that are already in the map. Do not edit `moc-map.md` by hand.
 
-14. **Verify** — every check must pass:
+13. **Verify** — every check must pass:
 
     ```bash
     for v in "$PKM_VAULT" "$PCM_VAULT"; do
@@ -460,25 +429,24 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
       level-2 line above it is the parent), the parent MOC links it, and `home.md` links the MOC
       Map (`[[moc-map|…]]`), so the MOC is reachable from each vault's map.
     - The two maps are identical.
-    - The staged lists equal the ones recorded in Step 9. Normally both are empty.
-    - Every edit that was pending before Step 9 is still there, unchanged.
+    - The staged lists equal the ones recorded in Step 8. Normally both are empty.
+    - Every edit that was pending before Step 8 is still there, unchanged.
       `git -C <repo> status --short` lists the new MOC files and this run's parent-MOC and
       `moc-map.md` changes alongside them.
 
     If any check fails, report which one and stop. Do not commit to "fix" it.
 
-15. **Report completion** — Summarize:
+14. **Report completion** — Summarize:
     - Files created: both full paths
     - Parent MOC updated: both full paths, with the exact line added
-    - LCC classification applied: code + label (note if reused from parent or deeper)
     - Map lines added: the new line in each `moc-map.md`
-    - Verification: each Step 14 check and its result
+    - Verification: each Step 13 check and its result
     - State plainly that everything is unstaged and uncommitted, that the shared reference map
       was not changed, and that publishing is a separate request (PKM-98)
 
     After reporting, close the tab: if `set-ghostty-tab-name` was run in the step before Step 1, run `set-ghostty-tab-name MOCc`.
 
-16. **Offer to create a note under this MOC** — After the completion summary, ask the human: "Do you want to create a note under **[this MOC's Display Title]**?" Wait for their answer.
+15. **Offer to create a note under this MOC** — After the completion summary, ask the human: "Do you want to create a note under **[this MOC's Display Title]**?" Wait for their answer.
     - **If no**: stop. The skill is complete.
     - **If yes**: ask which vault the note belongs in — "Which vault should this note live in: **PCM** or **PKM**? (A note lives in only one vault; MOCs may exist in both.)" Then execute the matching note skill, using **this third-level MOC as the target MOC** for the note:
       - **PCM** → `~/.claude/skills/knowledge-create-a-pcm-note/SKILL.md`
@@ -487,14 +455,12 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
       Read that file and follow its Instructions, but **skip its MOC chooser chain** — the target is already known. Set the note's `deepest_*` values from the MOC just created here:
       - `deepest_slug` = this MOC's `<slug>`
       - `deepest_title` = this MOC's display title
-      - `deepest_cls` = this MOC's `classification`
-      - `deepest_lbl` = this MOC's `classification_label`
 
-      Then continue from the note skill's "ask for the note title" step onward. The note will inherit this MOC's LCC classification and be linked back into its `## Notes` section in the chosen vault.
+      Then continue from the note skill's "ask for the note title" step onward. The note will be linked back into its `## Notes` section in the chosen vault.
 
 ## Success Criteria
 
-- `$PKM_VAULT/moc/<slug>.md` exists with `primary_moc` set to the second-level parent's slug and `classification` filled
+- `$PKM_VAULT/moc/<slug>.md` exists with `primary_moc` set to the second-level parent's slug and no `classification*` key
 - `$PCM_VAULT/moc/<slug>.md` exists with the same frontmatter
 - Second-level parent MOC in both vaults contains `[[<slug>|<Display Title>]]` in a child section
 - Both `moc-map.md` files were regenerated by their own script, list the MOC at level 3 under its parent, and are identical
@@ -505,9 +471,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 ## Notes
 
 - **Do not modify `home.md`** — only first-level MOCs are listed there
-- The canonical LCC outlines live in `~/KnowledgeVault/PKM/lcc/`; `~/PCM/PCM/lcc/` is a symlink to it, so either path works for lookups
 - The second-level chooser matches `primary_moc` against both the grandparent slug and title (case-insensitive) to handle the inconsistency in existing files where some use slugs and some use display titles
-- Reusing the parent's classification is correct when no tighter LCC sub-class fits
 - If the chooser in Step 3 returns no results, stop and direct the human to the `second-moc-level` skill
 - Publishing a locally created MOC is a separate request; the workflow for it is PKM-98. Until it is published, `moc-op begin` refuses to start, because the vault maps are ahead of the shared reference map. That is expected, and it does not affect local creation
 - Related skills: `first-moc-level` (top-level creation), `second-moc-level` (create the parent first)
