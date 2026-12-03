@@ -1,13 +1,13 @@
 ---
 name: knowledge-create-a-pcm-note
 category: knowledge
-description: Creates a new note in the PCM vault only by walking the MOC hierarchy with Python choosers, inheriting LCC classification from the deepest selected MOC, and linking the note back into that MOC.
+description: Creates a new note in the PCM vault only by walking the MOC hierarchy with Python choosers, and linking the note back into the deepest selected MOC.
 disable-model-invocation: true
 ---
 
 # Create a PCM Note
 
-> Walks through up to three levels of MOC choosers to place a note precisely in the hierarchy, then creates the note in the **PCM vault only** (`~/PCM/PCM/`) with inherited LCC classification and links it back into the selected MOC.
+> Walks through up to three levels of MOC choosers to place a note precisely in the hierarchy, then creates the note in the **PCM vault only** (`~/PCM/PCM/`) and links it back into the selected MOC.
 
 ## Scope
 
@@ -32,7 +32,7 @@ may lag behind them until locally created MOCs are published. The rules are defi
 
 ## How This Skill Chains
 
-Three Python choosers run sequentially — first-level always, then second- and third-level when the human wants to go deeper. At each level the human may pick an existing MOC or create a new one, which this skill delegates to the matching MOC-level skill so the MOC is created in both vaults. Each chooser runs inline as a Bash step; Claude captures its output, presents the list, waits for the human to pick a number, then continues. The entire flow happens in one Claude session. The note inherits its LCC classification from the **deepest MOC selected**.
+Three Python choosers run sequentially — first-level always, then second- and third-level when the human wants to go deeper. At each level the human may pick an existing MOC or create a new one, which this skill delegates to the matching MOC-level skill so the MOC is created in both vaults. Each chooser runs inline as a Bash step; Claude captures its output, presents the list, waits for the human to pick a number, then continues. The entire flow happens in one Claude session. The note is filed under the **deepest MOC selected**.
 
 ## Prerequisites
 
@@ -41,6 +41,7 @@ Three Python choosers run sequentially — first-level always, then second- and 
 - `~/PCM/PCM/notes/` must exist
 - `~/PCM/PCM/templates/note-template.md` must exist
 - Python 3 available (`python3`)
+- `~/Projects/private/knowledge-ingest` cloned (it provides `new_note_slug`)
 
 ## Parameters
 
@@ -54,27 +55,17 @@ Three Python choosers run sequentially — first-level always, then second- and 
 
 ### Note Filename Convention
 
-Note filenames are prefixed with a lowercased LCC code (dots removed) followed by a kebab-case title:
+Note filenames are the slugified title, unique across the whole vault:
 
 ```
-<lcc-prefix>-<kebab-title>.md
+<kebab-title>.md
 ```
 
-Examples:
-- Classification `SB` + title "40V HP Brushless Bike Handle Brush Cutter" → `sb-40v-hp-brushless-bike-handle-brush-cutter.md`
-- Classification `QA76` + title "Linux systemd Timers" → `qa76-linux-systemd-timers.md`
-- Classification `T58.5` + title "Cloud Hosting Overview" → `t585-cloud-hosting-overview.md`
-
-To derive the prefix: lowercase the LCC code and remove all dots. Examples: `SB` → `sb`, `QA76` → `qa76`, `QA76.75` → `qa7675`, `T58.5` → `t585`.
-
-**Ranged codes (`Z696-697`, `BF309-499`, `T55.4-60.8`) — match the shelf that already exists.**
-The corpus is genuinely split here: some notes keep the whole range (`bf309-499-*`) and others
-truncate to the leading segment (`bf309-*`, `he8689-*`, `t55-*`). Before deriving a prefix from a
-ranged code, list `~/PCM/PCM/notes/` for notes already shelved under that classification and reuse
-whichever prefix they use. Only when no note exists on that shelf, fall back to the leading
-segment. Deriving blindly splits one subject across two prefixes — e.g. adding a `z696-697-` note
-beside three existing `z696-` ones — which is invisible in Obsidian and defeats the point of a
-shelf marker.
+If any Markdown file in the vault already has that name, the new note gets `-note`, then
+`-note-2`, `-note-3`, and so on. The shared `new_note_slug` in
+`~/Projects/private/knowledge-ingest/lib/naming.py` applies the rule (the filename step runs it).
+Example: "Linux systemd Timers" → `linux-systemd-timers.md`, or `linux-systemd-timers-note.md`
+when the first name is taken.
 
 ### Vault Paths (PCM only)
 
@@ -83,9 +74,6 @@ shelf marker.
 | Notes | `~/PCM/PCM/notes/` |
 | MOC files | `~/PCM/PCM/moc/` |
 | Note template | `~/PCM/PCM/templates/note-template.md` |
-| LCC outlines | `~/PCM/PCM/lcc/` (a symlink to `~/KnowledgeVault/PKM/lcc/`) |
-
-`~/PCM/PCM/lcc/` is a symlink to the canonical `~/KnowledgeVault/PKM/lcc/`, so classification lookups work from the PCM path directly.
 
 ### MOC Level Detection
 
@@ -145,18 +133,14 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
            continue  # has a parent — skip
        title_m = re.search(r'^title:\s*"?([^"\n]+)"?', fm, re.MULTILINE)
        title = title_m.group(1).strip() if title_m else fname[:-3]
-       cls_m = re.search(r'^classification:[ \t]*(\S.*)?$', fm, re.MULTILINE)
-       cls = cls_m.group(1).strip() if cls_m and cls_m.group(1) else ""
-       lbl_m = re.search(r'^classification_label:[ \t]*"?([^"\n]+)"?', fm, re.MULTILINE)
-       lbl = lbl_m.group(1).strip() if lbl_m and lbl_m.group(1) else ""
-       results.append((fname[:-3], title, cls, lbl))
+       results.append((fname[:-3], title))
 
-   for i, (slug, title, cls, lbl) in enumerate(results, 1):
-       print(f"{i}. {title}  [{cls} — {lbl}]  ({slug})")
+   for i, (slug, title) in enumerate(results, 1):
+       print(f"{i}. {title}  ({slug})")
    ```
 
    Present the numbered list and ask: "Which first-level MOC does this note belong under? Enter the number, or **N** to create a new first-level MOC." Wait for their answer.
-   - **A number** → record `l1_slug`, `l1_title`, `l1_cls`, `l1_lbl` from that row.
+   - **A number** → record `l1_slug`, `l1_title` from that row.
    - **N** → execute the `first-moc-level` skill at `~/.claude/skills/knowledge-first-moc-level/SKILL.md`: read it and follow its Instructions to create the MOC in both vaults. Do **not** follow its offer-to-create tail steps; return here and use the MOC it created as `l1_*`.
 
    A delegated MOC skill counts as finished only when its verification step passed: the MOC
@@ -165,7 +149,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
    Never file the note under a MOC that is missing from either vault.
 
 
-   Set `deepest_slug = l1_slug`, `deepest_title = l1_title`, `deepest_cls = l1_cls`, `deepest_lbl = l1_lbl`.
+   Set `deepest_slug = l1_slug`, `deepest_title = l1_title`.
 
 2. **Check for second-level MOCs** — Run this script substituting the selected first-level slug and title:
 
@@ -197,32 +181,28 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
            continue
        title_m = re.search(r'^title:\s*"?([^"\n]+)"?', fm, re.MULTILINE)
        title = title_m.group(1).strip() if title_m else fname[:-3]
-       cls_m = re.search(r'^classification:[ \t]*(\S.*)?$', fm, re.MULTILINE)
-       cls = cls_m.group(1).strip() if cls_m and cls_m.group(1) else ""
-       lbl_m = re.search(r'^classification_label:[ \t]*"?([^"\n]+)"?', fm, re.MULTILINE)
-       lbl = lbl_m.group(1).strip() if lbl_m and lbl_m.group(1) else ""
-       results.append((fname[:-3], title, cls, lbl))
+       results.append((fname[:-3], title))
 
    if not results:
        print("NONE")
    else:
-       for i, (slug, title, cls, lbl) in enumerate(results, 1):
-           print(f"{i}. {title}  [{cls} — {lbl}]  ({slug})")
+       for i, (slug, title) in enumerate(results, 1):
+           print(f"{i}. {title}  ({slug})")
    ```
 
    Present any list printed (`NONE` means there are no second-level MOCs yet) and ask: "Select a second-level MOC, **N** to create a new one under **[l1_title]**, or press Enter to use **[l1_title]** as the target MOC."
-   - **A number** → record `l2_slug`, `l2_title`, `l2_cls`, `l2_lbl` and update `deepest_*` to these values.
+   - **A number** → record `l2_slug`, `l2_title` and update `deepest_*` to these values.
    - **N** → execute the `second-moc-level` skill at `~/.claude/skills/knowledge-second-moc-level/SKILL.md` with **[l1_title]** as the parent; skip its chooser and its offer-to-create tail steps, and use the MOC it created as `l2_*`. The same verification rule as Step 1 applies.
    - **Enter** → keep the first-level values as deepest and skip to Step 4.
 
 3. **Check for third-level MOCs** (only if a second-level MOC was selected) — Run the same script as Step 2, substituting the selected **second-level** slug and title for `parent_slug` / `parent_title`.
 
    Present any list printed and ask: "Select a third-level MOC, **N** to create a new one under **[l2_title]**, or press Enter to use **[l2_title]** as the target MOC."
-   - **A number** → record `l3_slug`, `l3_title`, `l3_cls`, `l3_lbl` and update `deepest_*` to these values.
+   - **A number** → record `l3_slug`, `l3_title` and update `deepest_*` to these values.
    - **N** → execute the `third-moc-level` skill at `~/.claude/skills/knowledge-third-moc-level/SKILL.md` with **[l2_title]** as the parent; skip its choosers and its offer-to-create tail steps, and use the MOC it created as `l3_*`. The same verification rule as Step 1 applies.
    - **Enter** → keep the second-level values as deepest.
 
-4. **Confirm the target MOC** — Tell the human: "The note will be linked to: **[deepest_title]** (classification: `deepest_cls` — deepest_lbl)." Proceed.
+4. **Confirm the target MOC** — Tell the human: "The note will be linked to: **[deepest_title]**." Proceed.
 
 5. **Ask for the note title** — Ask: "What is the title of this note?" Wait for their answer. Challenge any spelling/grammar problems and propose a corrected version before proceeding.
 
@@ -230,10 +210,15 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
 7. **Ask about body content** — Ask: "Do you have content to add to this note now, or will you edit it later?" If they provide content, record it as `body_content` to write into the `## Details` section. If they say later / press Enter, leave `## Details` blank.
 
-8. **Derive the filename** — Compute:
-   - `lcc_prefix`: lowercase `deepest_cls`, remove all dots. Examples: `SB` → `sb`, `QA76.75` → `qa7675`, `T58.5` → `t585`
-   - `title_slug`: lowercase the note title, replace spaces and special characters with hyphens, collapse multiple hyphens.
-   - `filename`: `<lcc_prefix>-<title_slug>.md`
+8. **Derive the filename** — Run this, with the title as one quoted argument:
+
+   ```bash
+   PYTHONPATH=~/Projects/private/knowledge-ingest/lib python3 -c \
+     'import sys, pathlib; from naming import new_note_slug; print(new_note_slug(pathlib.Path(sys.argv[1]), sys.argv[2]))' \
+     "$PCM_VAULT" "<Note Title>"
+   ```
+
+   Its output is `title_slug`, and `filename` is `<title_slug>.md`.
 
 9. **Get today's date** — Run `date +%Y-%m-%d` for the `created`/`updated` fields.
 
@@ -244,14 +229,13 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     title. A note whose deepest MOC is second-level therefore carries its first-level
     grandparent here; a note placed directly on a first-level MOC carries `related_mocs: []`.
 
+    Write no `classification*` key, even if the vault's note template still has them.
+
     ```yaml
     ---
     title: "<Note Title>"
     aliases: []
     type: note
-    classification: <deepest_cls>
-    classification_label: "<deepest_lbl>"
-    classification_source: lcc
     primary_moc: <deepest_slug>
     related_mocs:
       - "<ancestor-moc-slug>"   # the broader MOC(s) ABOVE deepest_slug, as slugs
@@ -278,7 +262,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 11. **Update the target MOC in PCM** — Open `$PCM_VAULT/moc/<deepest_slug>.md`:
     - **First**, run Step 12's state check on this MOC and keep its answer (`new`, `pending` or `clean`).
     - Find the `## Notes` section. If it contains only `- [[]]`, replace that placeholder line with the new link. Otherwise append the link as a new list item.
-    - Link format: `- [[<lcc_prefix>-<title_slug>|<Note Title>]]`
+    - Link format: `- [[<title_slug>|<Note Title>]]`
     - Update the `updated:` frontmatter field to today's date.
 
 12. **Commit and push, or file locally** — decide by the state of the target MOC **in this
@@ -302,7 +286,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
       ```bash
       test -f "$PCM_VAULT/notes/<filename>"
-      grep -F -- "[[<lcc_prefix>-<title_slug>|" "$PCM_VAULT/$m"
+      grep -F -- "[[<title_slug>|" "$PCM_VAULT/$m"
       git -C "$(dirname "$PCM_VAULT")" diff --cached --name-only   # must equal the Step 0 list
       ```
 
@@ -314,7 +298,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
       ```bash
       git -C "$PCM_VAULT" add notes/<filename> "$m"
-      git -C "$PCM_VAULT" commit -m "note: add <lcc_prefix>-<title_slug>"
+      git -C "$PCM_VAULT" commit -m "note: add <title_slug>"
       git -C "$PCM_VAULT" push
       ```
 
@@ -328,7 +312,6 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 13. **Report completion** — Summarize:
     - Note file created: full path
     - Target MOC updated: full path, with the exact line added
-    - Classification applied: `deepest_cls` — `deepest_lbl`
     - Any MOC created during the walk: which skill, which slug, and that it is local and unpublished
     - Commit pushed: hash, or `Note filed locally under <deepest_title>; publication pending.`
 
@@ -336,10 +319,10 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
 ## Success Criteria
 
-- `$PCM_VAULT/notes/<filename>` exists with `primary_moc` set to `deepest_slug` and `classification` filled
+- `$PCM_VAULT/notes/<filename>` exists with `primary_moc` set to `deepest_slug`
 - The note was **not** written to the KnowledgeVault (PKM)
-- Target MOC in PCM contains `[[<lcc_prefix>-<title_slug>|<Note Title>]]` in its `## Notes` section
-- Filename follows `<lcc_prefix>-<title_slug>.md` convention (lowercase, no dots in prefix, hyphens throughout)
+- Target MOC in PCM contains `[[<title_slug>|<Note Title>]]` in its `## Notes` section
+- Filename is `<title_slug>.md` as printed by `new_note_slug`, and the frontmatter has no `classification*` key
 - Step 0 found both vault maps current and identical before the chooser ran
 - Every MOC created during the walk was created locally by a MOC-level skill whose verification passed, so it exists in both vaults
 - `home.md` was not modified by this skill
@@ -348,7 +331,6 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 ## Notes
 
 - The human may stop at any chooser level — if they skip the second-level or third-level chooser (by pressing Enter), the note targets the deepest MOC they did select
-- `~/PCM/PCM/lcc/` is a symlink to `~/KnowledgeVault/PKM/lcc/`; use it for any classification lookups
 - `created` and `updated` use plain `YYYY-MM-DD` format (not the `YYYY-MM-DDThh:mm:ss` Obsidian template syntax — that is resolved by Obsidian's template engine, not here)
 - Leave `## Details` and `tags: []` blank for the human to fill in after creation
 - For saving a web article into PCM (with image archival), prefer the ingest pipeline `~/PCM/PCM/scripts/ingest-html-page.sh <url>` over this manual skill

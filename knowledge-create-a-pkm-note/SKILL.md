@@ -1,13 +1,13 @@
 ---
 name: knowledge-create-a-pkm-note
 category: knowledge
-description: Creates a new KnowledgeVault (PKM) note from a link or pasted text by walking the MOC hierarchy (first → second → third level), inferring and suggesting a first-level MOC from the content, creating MOC levels on demand, and writing a classified Markdown note with YAML frontmatter and any grabbed images.
+description: Creates a new KnowledgeVault (PKM) note from a link or pasted text by walking the MOC hierarchy (first → second → third level), inferring and suggesting a first-level MOC from the content, creating MOC levels on demand, and writing a Markdown note with YAML frontmatter and any grabbed images.
 disable-model-invocation: true
 ---
 
 # Create a PKM Note
 
-> Starts from a link or pasted text, infers and suggests a first-level MOC, then walks down the MOC hierarchy one level at a time — selecting or creating second- and third-level MOCs only when wanted — and finally writes a classified note (with frontmatter and any downloaded images) into the KnowledgeVault, linked back into the deepest MOC selected.
+> Starts from a link or pasted text, infers and suggests a first-level MOC, then walks down the MOC hierarchy one level at a time — selecting or creating second- and third-level MOCs only when wanted — and finally writes a note (with frontmatter and any downloaded images) into the KnowledgeVault, linked back into the deepest MOC selected.
 
 ## Scope
 
@@ -42,15 +42,16 @@ This is an **orchestrator**. It reuses the existing knowledge skills rather than
 | Select / create a third-level MOC | `~/.claude/skills/knowledge-third-moc-level/SKILL.md` |
 | Write the note + link into the MOC | this skill (the **PKM-only** note creator) |
 
-Everything happens in one sequential Claude session. The human is asked before each MOC level is selected or created. **At a minimum a note must have a first-level MOC** — the first-level step can never be skipped. The second and third levels are optional. The note inherits its LCC classification from the **deepest MOC selected**.
+Everything happens in one sequential Claude session. The human is asked before each MOC level is selected or created. **At a minimum a note must have a first-level MOC** — the first-level step can never be skipped. The second and third levels are optional. The note is filed under the **deepest MOC selected**.
 
 ## Prerequisites
 
-- `~/KnowledgeVault/PKM/` exists with `moc/`, `notes/`, `attachments/`, `lcc/`, and `templates/note-template.md`
+- `~/KnowledgeVault/PKM/` exists with `moc/`, `notes/`, `attachments/`, and `templates/note-template.md`
 - `~/KnowledgeVault/PKM/moc/` contains at least one first-level MOC (or the human is willing to create one)
 - The MOC-creation skills exist under `~/.claude/skills/knowledge-*/`
 - `~/Projects/private/knowledge-management-practice` cloned (the MOC-level skills use its `km-moc-*` tools)
 - Python 3 available (`python3`)
+- `~/Projects/private/knowledge-ingest` cloned (it provides `new_note_slug`)
 - `curl` available (for best-effort image downloads)
 - Network access if the input is a link
 
@@ -72,18 +73,21 @@ Everything happens in one sequential Claude session. The human is asked before e
 | Notes | `~/KnowledgeVault/PKM/notes/` |
 | MOC files | `~/KnowledgeVault/PKM/moc/` |
 | Images / attachments | `~/KnowledgeVault/PKM/attachments/` |
-| LCC outlines | `~/KnowledgeVault/PKM/lcc/` |
 | Note template | `~/KnowledgeVault/PKM/templates/note-template.md` |
 
 ### Note Filename Convention
 
-`<lcc-prefix>-<kebab-title>.md`
+Note filenames are the slugified title, unique across the whole vault:
 
-To derive `<lcc-prefix>`: lowercase the deepest MOC's LCC code and remove all dots.
-Examples: `SB` → `sb`, `QA76` → `qa76`, `QA76.75` → `qa7675`, `T58.5` → `t585`.
+```
+<kebab-title>.md
+```
 
-To derive `<kebab-title>`: lowercase the note title, replace spaces and special characters with hyphens, collapse repeated hyphens.
-Example: "How Agentic RAG Works" → `how-agentic-rag-works` → file `qa76-how-agentic-rag-works.md`.
+If any Markdown file in the vault already has that name, the new note gets `-note`, then
+`-note-2`, `-note-3`, and so on. The shared `new_note_slug` in
+`~/Projects/private/knowledge-ingest/lib/naming.py` applies the rule (the filename step runs it).
+Example: "Linux systemd Timers" → `linux-systemd-timers.md`, or `linux-systemd-timers-note.md`
+when the first name is taken.
 
 ### MOC Level Detection
 
@@ -176,14 +180,10 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
            continue  # has a parent — skip
        title_m = re.search(r'^title:\s*"?([^"\n]+)"?', fm, re.MULTILINE)
        title = title_m.group(1).strip() if title_m else fname[:-3]
-       cls_m = re.search(r'^classification:[ \t]*(\S.*)?$', fm, re.MULTILINE)
-       cls = cls_m.group(1).strip() if cls_m and cls_m.group(1) else ""
-       lbl_m = re.search(r'^classification_label:[ \t]*"?([^"\n]+)"?', fm, re.MULTILINE)
-       lbl = lbl_m.group(1).strip() if lbl_m and lbl_m.group(1) else ""
-       results.append((fname[:-3], title, cls, lbl))
+       results.append((fname[:-3], title))
 
-   for i, (slug, title, cls, lbl) in enumerate(results, 1):
-       print(f"{i}. {title}  [{cls} — {lbl}]  ({slug})")
+   for i, (slug, title) in enumerate(results, 1):
+       print(f"{i}. {title}  ({slug})")
    ```
 
    Present the numbered list. Then state your recommendation, for example:
@@ -193,10 +193,10 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 4. **Confirm the note title** — Show the proposed `NOTE_TITLE` and ask the human to confirm or correct it. Always propose a spelling/grammar-corrected version if the source title has problems, and let the human override.
 
 5. **Resolve the first-level MOC (required).** Based on the human's choice in Step 3:
-   - **Accept the suggestion or pick another number** → record `l1_slug`, `l1_title`, `l1_cls`, `l1_lbl` from the chosen row.
+   - **Accept the suggestion or pick another number** → record `l1_slug`, `l1_title` from the chosen row.
    - **None fit / create new** → execute the `first-moc-level` skill at `~/.claude/skills/knowledge-first-moc-level/SKILL.md`: read it and follow its Instructions to create the new first-level MOC. When it finishes, use the MOC it created as `l1_*`. **Do not** follow that skill's own "offer to create a second-level MOC / note" tail steps — return here. That skill links the new MOC from `home.md` in both vaults (see Step 5a).
 
-   Set `deepest_slug = l1_slug`, `deepest_title = l1_title`, `deepest_cls = l1_cls`, `deepest_lbl = l1_lbl`.
+   Set `deepest_slug = l1_slug`, `deepest_title = l1_title`.
 
    A delegated MOC skill counts as finished only when its verification step passed: the MOC
    exists in both vaults and is reachable from both vault maps. It is local and uncommitted,
@@ -244,21 +244,17 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
              continue
          title_m = re.search(r'^title:\s*"?([^"\n]+)"?', fm, re.MULTILINE)
          title = title_m.group(1).strip() if title_m else fname[:-3]
-         cls_m = re.search(r'^classification:[ \t]*(\S.*)?$', fm, re.MULTILINE)
-         cls = cls_m.group(1).strip() if cls_m and cls_m.group(1) else ""
-         lbl_m = re.search(r'^classification_label:[ \t]*"?([^"\n]+)"?', fm, re.MULTILINE)
-         lbl = lbl_m.group(1).strip() if lbl_m and lbl_m.group(1) else ""
-         results.append((fname[:-3], title, cls, lbl))
+         results.append((fname[:-3], title))
 
      if not results:
          print("NONE")
      else:
-         for i, (slug, title, cls, lbl) in enumerate(results, 1):
-             print(f"{i}. {title}  [{cls} — {lbl}]  ({slug})")
+         for i, (slug, title) in enumerate(results, 1):
+             print(f"{i}. {title}  ({slug})")
      ```
 
      - If `NONE` or the human wants a new one → execute the `second-moc-level` skill at `~/.claude/skills/knowledge-second-moc-level/SKILL.md`; when it finishes, use the MOC it created as `l2_*`. Do not run that skill's own offer-tail; return here.
-     - If they pick an existing one → record it as `l2_slug`, `l2_title`, `l2_cls`, `l2_lbl`.
+     - If they pick an existing one → record it as `l2_slug`, `l2_title`.
 
      Update `deepest_* = l2_*`.
 
@@ -269,21 +265,26 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
    - **Keep at second level** → skip to Step 8.
    - **Use / create a third-level MOC** → list existing third-level MOCs under `<l2_slug>` / `<l2_title>` using the same Python pattern as Step 6 (substitute the second-level slug/title for the parent).
      - If `NONE` or the human wants a new one → execute the `third-moc-level` skill at `~/.claude/skills/knowledge-third-moc-level/SKILL.md`; when it finishes, use the MOC it created as `l3_*`. Do not run its offer-tail; return here.
-     - If they pick an existing one → record it as `l3_slug`, `l3_title`, `l3_cls`, `l3_lbl`.
+     - If they pick an existing one → record it as `l3_slug`, `l3_title`.
 
      Update `deepest_* = l3_*`.
 
-8. **Derive filename and slug** — Compute:
-   - `lcc_prefix`: lowercase `deepest_cls`, remove all dots (`QA76.75` → `qa7675`).
-   - `note_slug`: kebab-case of `NOTE_TITLE`.
-   - `filename`: `<lcc_prefix>-<note_slug>.md`.
+8. **Derive filename and slug** — Run this, with the title as one quoted argument:
+
+   ```bash
+   PYTHONPATH=~/Projects/private/knowledge-ingest/lib python3 -c \
+     'import sys, pathlib; from naming import new_note_slug; print(new_note_slug(pathlib.Path(sys.argv[1]), sys.argv[2]))' \
+     "$PKM_VAULT" "<NOTE_TITLE>"
+   ```
+
+   Its output is `note_slug`, and `filename` is `<note_slug>.md`.
 
    (If image downloads in Step 2 ran before the slug existed, rename the downloaded `attachments/*` files to use `<note_slug>` now, and update the embed references accordingly.)
 
 9. **Get today's date** — Run `date +%Y-%m-%d` for `created` / `updated`.
 
 10. **Confirm the plan** — Tell the human, then proceed:
-    > "I will create **notes/<filename>**, classified **`deepest_cls` — deepest_lbl**, linked under **[deepest_title]**, with <K> image(s) saved to attachments/."
+    > "I will create **notes/<filename>**, linked under **[deepest_title]**, with <K> image(s) saved to attachments/."
 
 11. **Write the note (KnowledgeVault only)** — Write `$PKM_VAULT/notes/<filename>`.
 
@@ -292,14 +293,13 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     title. A note whose deepest MOC is second-level therefore carries its first-level
     grandparent here; a note placed directly on a first-level MOC carries `related_mocs: []`.
 
+    Write no `classification*` key, even if the vault's note template still has them.
+
     ```yaml
     ---
     title: "<NOTE_TITLE>"
     aliases: []
     type: note
-    classification: <deepest_cls>
-    classification_label: "<deepest_lbl>"
-    classification_source: lcc
     primary_moc: <deepest_slug>
     related_mocs:
       - "<ancestor-moc-slug>"   # the broader MOC(s) ABOVE deepest_slug, as slugs
@@ -328,7 +328,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 12. **Link the note into the deepest MOC** — Open `$PKM_VAULT/moc/<deepest_slug>.md`:
     - **First**, run Step 13's state check on this MOC and keep its answer (`new`, `pending` or `clean`).
     - Find the `## Notes` section. If it contains only the `- [[]]` placeholder, replace that line with the new link. Otherwise append a new list item.
-    - Link format: `- [[<lcc_prefix>-<note_slug>|<NOTE_TITLE>]]`
+    - Link format: `- [[<note_slug>|<NOTE_TITLE>]]`
     - Update the MOC's `updated:` frontmatter field to today's date.
 
 13. **Commit and push, or file locally** — decide by the state of the target MOC **in this
@@ -352,7 +352,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
       ```bash
       test -f "$PKM_VAULT/notes/<filename>"
-      grep -F -- "[[<lcc_prefix>-<note_slug>|" "$PKM_VAULT/$m"
+      grep -F -- "[[<note_slug>|" "$PKM_VAULT/$m"
       git -C "$(dirname "$PKM_VAULT")" diff --cached --name-only   # must equal the Step 0 list
       ```
 
@@ -364,7 +364,7 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
       ```bash
       git -C "$PKM_VAULT" add notes/<filename> "$m" <each attachments/<note_slug>-NN.<ext> this note downloaded, if any>
-      git -C "$PKM_VAULT" commit -m "note: add <lcc_prefix>-<note_slug>"
+      git -C "$PKM_VAULT" commit -m "note: add <note_slug>"
       git -C "$PKM_VAULT" push
       ```
 
@@ -379,7 +379,6 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
     - Source used (link or pasted text)
     - Note file created (full path)
     - MOC level reached and target MOC linked (full path + exact line added)
-    - Classification applied: `deepest_cls` — `deepest_lbl`
     - Images downloaded (filenames) and any images skipped (with the reason)
     - Any MOC levels created during the walk (which skill, which slug)
     - Whether the first-level MOC is missing from either vault's `home.md` (Step 5a), if so
@@ -389,10 +388,10 @@ Before Step 1, name the terminal tab this run is using: if `set-ghostty-tab-name
 
 ## Success Criteria
 
-- `notes/<filename>` exists in the KnowledgeVault with `classification` filled and `primary_moc` set to `deepest_slug`
+- `notes/<filename>` exists in the KnowledgeVault with `primary_moc` set to `deepest_slug`
 - The note has **at least** a first-level MOC (`primary_moc` is never blank)
-- The deepest MOC's `## Notes` section contains `[[<lcc_prefix>-<note_slug>|<NOTE_TITLE>]]`
-- Filename follows `<lcc_prefix>-<note_slug>.md` (lowercase, no dots in prefix, hyphens throughout)
+- The deepest MOC's `## Notes` section contains `[[<note_slug>|<NOTE_TITLE>]]`
+- Filename is `<note_slug>.md` as printed by `new_note_slug`, and the frontmatter has no `classification*` key
 - Any successfully downloaded images live in `attachments/` and are embedded in the note body
 - The note was **not** written to the PCM vault
 - Step 0 found both vault maps current and identical before the chooser ran
