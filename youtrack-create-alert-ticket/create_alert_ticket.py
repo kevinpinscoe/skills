@@ -8,7 +8,13 @@ the fixed target project -- Problem reports (PR) -- with:
   - Assignee = Claude_Code      (157-3)
   - Date time entered = now     (157-15)
   - Description = "Resolve and prevent re-occurence of alert(s): " followed
-    by the pasted alert text
+    by the pasted alert text, then the "Required ticket work" block
+
+After creating it, the script reads the issue back and compares the stored
+summary and description with what it sent (AI-170). Kevin deletes the
+original alert messages once the ticket exists, so the ticket must be proven
+to hold them. It prints VERIFIED on a match; on any mismatch or failed read it
+prints NOT VERIFIED, warns not to delete the originals, and exits 2.
 
 Filing only -- Status is left at "To do", never moved to "In Progress". Per
 ~/ai/directives/when-creating-a-youtrack-ticket.md SS11, filing an issue is
@@ -39,6 +45,30 @@ PROJECT_SHORT_NAME = "PR"
 DESCRIPTION_PREFIX = "Resolve and prevent re-occurence of alert(s): "
 ASSIGNEE_LOGIN = "Claude_Code"
 TERMINATOR = "END"
+
+# Exit code when the issue was created but could not be proven to hold what
+# was sent. Distinct from die()'s 1, which means nothing was created.
+EXIT_NOT_VERIFIED = 2
+
+# Appended after the pasted alerts. Mirrors SKILL.md "Required ticket work";
+# keep the two in step.
+REQUIRED_WORK_HEADING = "## Required ticket work"
+REQUIRED_WORK = f"""{REQUIRED_WORK_HEADING}
+
+The agent assigned to this ticket must:
+
+1. Consolidate related alerts that represent the same underlying condition into a single event. Do not treat repeated alerts for the same underlying condition as independent incidents unless the evidence shows they are separate events.
+2. For each event, determine the root cause or most likely cause from the available evidence, verify the current condition rather than assuming the alert remains active, and distinguish confirmed facts from hypotheses.
+3. If the condition is still occurring, identify and recommend an appropriate corrective action.
+4. Determine whether the condition could reasonably recur once the immediate issue is resolved. If it could, recommend preventive or hardening measures that address the underlying cause and reduce the likelihood of recurrence.
+5. Before proposing corrective or preventive work, check whether work is already tracking, investigating, or remediating the condition: relevant YouTrack issues, current `CHECKPOINT.md` files in likely affected or remediation repositories, and any branches, pull requests, commits, follow-up tickets, or dependencies those reference.
+6. Do not create duplicate remediation recommendations when appropriate work is underway. Reference that work and identify only what remains unresolved.
+7. Capture the investigation results, current status, remediation, prevention recommendations, and existing-work review in this ticket.
+
+For each event, document: the alerts consolidated into it; what happened; the identified or suspected cause and its evidence; whether the condition is still occurring; the recommended immediate fix, if needed; preventive or hardening measures, if recurrence is possible; actions already taken and their results; and remaining follow-up work, dependencies, or unresolved questions.
+
+Also document: related YouTrack issues found; relevant repositories and `CHECKPOINT.md` findings; the current status of related work; whether that work addresses the alert condition fully, partially, or not at all; and any gaps, stalled work, missing follow-up, or discrepancies between the alert condition and tracked remediation.
+"""
 
 PROTOTYPE_TYPE = "157-1"
 PROTOTYPE_STATUS = "157-2"
@@ -243,6 +273,85 @@ def create_issue(base_url, token, project_id, summary, description, field_map, c
     return api_post(base_url, "api/issues?fields=id,idReadable", body, token)
 
 
+def build_description(alert_text):
+    return f"{DESCRIPTION_PREFIX}\n\n{alert_text}\n\n{REQUIRED_WORK}"
+
+
+def _normalize(text):
+    # YouTrack may store CRLF as LF and drop trailing whitespace at the very
+    # end; neither loses alert content, so neither counts as a mismatch.
+    return (text or "").replace("\r\n", "\n").rstrip()
+
+
+def _first_difference(expected, actual):
+    for i, (a, b) in enumerate(zip(expected, actual)):
+        if a != b:
+            return i
+    return min(len(expected), len(actual))
+
+
+def fetch_issue(base_url, idr, token):
+    """Read the issue back. Returns (issue, None) or (None, error text).
+
+    Unlike api_get this never exits: a failed read after a successful create
+    must still be reported as NOT VERIFIED with the issue key.
+    """
+    qs = urllib.parse.urlencode({"fields": "idReadable,summary,description"})
+    url = f"{base_url.rstrip('/')}/api/issues/{urllib.parse.quote(idr)}?{qs}"
+    req = urllib.request.Request(url, headers=headers(token))
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read()), None
+    except urllib.error.HTTPError as exc:
+        return None, f"GET {url} -> {exc.code}: {exc.read().decode(errors='replace')}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, f"GET {url} failed: {exc}"
+
+
+def verify_issue(issue, summary, description, alert_text):
+    """Compare what YouTrack stored with what was sent. Returns problem list."""
+    problems = []
+    stored_summary = issue.get("summary") or ""
+    stored_desc = _normalize(issue.get("description"))
+    want_desc = _normalize(description)
+
+    if stored_summary != summary:
+        problems.append(f"summary differs: sent {summary!r}, stored {stored_summary!r}")
+    if not stored_desc:
+        problems.append("description is empty")
+    elif stored_desc != want_desc:
+        pos = _first_difference(want_desc, stored_desc)
+        problems.append(
+            f"description differs: sent {len(want_desc)} chars, stored {len(stored_desc)}; "
+            f"first difference at char {pos}: sent {want_desc[pos:pos + 60]!r}, "
+            f"stored {stored_desc[pos:pos + 60]!r}"
+        )
+    if _normalize(alert_text) not in stored_desc:
+        problems.append("the pasted alert text is not present unmodified in the description")
+    if REQUIRED_WORK_HEADING not in stored_desc:
+        problems.append(f"the {REQUIRED_WORK_HEADING!r} block is missing")
+    return problems
+
+
+def report_verification(idr, issue, error, summary, description, alert_text):
+    """Print VERIFIED / NOT VERIFIED. Returns the process exit code."""
+    problems = [error] if error else verify_issue(issue, summary, description, alert_text)
+    if problems:
+        print(f"NOT VERIFIED: {idr}", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print(
+            "Do NOT delete the original alert messages: the ticket may not hold them. "
+            f"Compare {idr} by hand, or re-file.",
+            file=sys.stderr,
+        )
+        return EXIT_NOT_VERIFIED
+    alert_lines = sum(1 for l in alert_text.splitlines() if l.strip())
+    print(f"VERIFIED: {idr} ({len(_normalize(description))} chars, {alert_lines} alert lines "
+          "stored exactly as sent, Required ticket work block present)")
+    return 0
+
+
 def main():
     token = os.environ.get("YOUTRACK_TOKEN")
     if not token:
@@ -262,7 +371,7 @@ def main():
     claude_code_id = resolve_claude_code_id(base_url, token)
 
     summary = derive_summary(alert_text)
-    description = f"{DESCRIPTION_PREFIX}\n\n{alert_text}"
+    description = build_description(alert_text)
 
     print(f">>> Creating issue in {project['shortName']}...")
     issue = create_issue(
@@ -274,6 +383,10 @@ def main():
     print(f"CREATED: {idr} in {project['shortName']}")
     print(f"URL: {url}")
 
+    print(f">>> Reading {idr} back to verify what was saved...")
+    stored, error = fetch_issue(base_url, idr, token)
+    return report_verification(idr, stored, error, summary, description, alert_text)
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
