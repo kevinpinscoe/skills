@@ -42,9 +42,11 @@ disable-model-invocation: true
       - `Assignee` = `Claude_Code`
       - `Date time entered` = now, epoch milliseconds
       - `summary` derived from the first non-blank line of the pasted alert text (truncated to 120 chars)
-      - `description` begins with `Resolve and prevent re-occurence of alert(s): `, followed by a blank line and the full pasted alert text, unmodified. After the pasted text, add the **Required ticket work** instructions below.
+      - `description` begins with `Resolve and prevent re-occurence of alert(s): `, followed by a blank line and the full pasted alert text, unmodified. After the pasted text, the script appends the **Required ticket work** instructions below (`REQUIRED_WORK` in `create_alert_ticket.py`; keep the two in step).
    6. Print `CREATED: <issue-key> in <project>` and the full issue URL.
-3. **Report the full URL back to Kevin as bare text** (`https://youtrack.kevininscoe.com/issue/<KEY>`), never as a Markdown link and never the bare key alone, per the directive's URL-reporting rule.
+   7. **Read the issue back and verify it (AI-170).** `GET /api/issues/<key>?fields=idReadable,summary,description`, then compare: the summary exactly, the description exactly (CRLF and trailing whitespace at the very end are normalized), the pasted alert text present unmodified, and the `## Required ticket work` block present. On a match it prints `VERIFIED: <key> (<n> chars, <m> alert lines …)` and exits `0`. On any mismatch, or if the read fails, it prints `NOT VERIFIED: <key>` with each difference, warns **not to delete the original alert messages**, and exits `2`. The issue exists either way, so a `NOT VERIFIED` run must not simply be re-run without checking it.
+3. **Report the verification result with the URL.** Say `VERIFIED` only if the script printed it. On `NOT VERIFIED` (exit `2`), tell Kevin plainly that the ticket may not hold his alerts and that he must keep the original messages, and quote the differences the script listed.
+4. **Report the full URL back to Kevin as bare text** (`https://youtrack.kevininscoe.com/issue/<KEY>`), never as a Markdown link and never the bare key alone, per the directive's URL-reporting rule.
 
 ## Required ticket work
 
@@ -80,11 +82,14 @@ The ticket must also document:
 ## Success Criteria
 
 - A new issue exists in `Problem reports` (`PR`) with `Type = Problem`, `Status = To do`, `Assignee = Claude_Code`, `Date time entered` populated, the pasted alert text, and the required ticket-work instructions to investigate consolidated events, verify their current state, review existing related work, recommend only needed remediation and prevention, and document the results.
-- Script output ends with `CREATED: <issue-key> in <project>` and the issue's full URL, and exits `0`.
+- Script output shows `CREATED: <issue-key> in <project>` and the issue's full URL, then `VERIFIED: <issue-key> …`, and exits `0`. Only then is the ticket proven to hold the pasted alerts, so the original messages can safely be deleted.
+- Exit `2` (`NOT VERIFIED`) means the issue was created but does not match what was sent, or could not be read back. Keep the originals and check the issue by hand.
+- Test harness: `python3 -m unittest discover -s youtrack-create-alert-ticket/tests -v` from the repo root (standard library only, a fake YouTrack on 127.0.0.1, never the real one) passes.
 
 ## Notes
 
 - This skill only files the ticket — per `~/ai/directives/when-creating-a-youtrack-ticket.md` §11, filing an issue never touches the one-ticket-at-a-time lock, so `Status` is left at `To do` rather than moved to `In Progress`, and it creates no worktree or terminal-tab rename. The assigned agent's required ticket work may review existing `CHECKPOINT.md` files.
+- **Checking a ticket's description by hand:** `yt-issue get` does not return the description field, so an empty-looking result there is not evidence the paste was lost (PR-122). Read `description` from the API directly, which is what this script's read-back does.
 - A `404` on create almost always means `Claude_Code` has not been added to the `PR` project's team yet — that is a per-project grant Kevin makes, not something this skill can fix.
 - If the paste needs to be abandoned mid-entry, `Ctrl-D` also ends input. Nothing is prompted for after the paste any more, so this is no longer the trap it was — but an empty block still aborts the run, which is the intended way out.
 - **Related skill** — `../youtrack-report-a-problem` is the closer analog for a live service/infrastructure symptom Kevin is experiencing directly and wants corroborated before filing; this skill is for capturing an already-fired alert (from monitoring, email, etc.) with no corroboration step. Both file into `PR`; the difference is the investigation step, not the destination.
