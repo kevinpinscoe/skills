@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Harness for create_alert_ticket.py's read-back verification (AI-170).
+"""Harness for create_alert_ticket.py's read-back verification (AI-170)
+and the ticket's working rules (AI-173).
 
 Runs the real script end to end against a fake YouTrack served on 127.0.0.1,
 which stores each created issue faithfully or damages it in a chosen way.
@@ -113,6 +114,30 @@ class Harness(unittest.TestCase):
         self.assertIn(ALERT, stored)
         self.assertIn(cat.REQUIRED_WORK_HEADING, stored)
 
+    def test_filed_description_carries_working_rules(self):
+        """AI-173: the description YouTrack stores tells the agent how to work it."""
+        rc, out, err = self.run_script("exact")
+        self.assertEqual(rc, 0, err)
+        stored = list(FakeYouTrack.issues.values())[-1]["description"]
+        for rule in cat.PR_RULES:
+            self.assertIn(rule, stored)
+        # Each requirement, by substance, so a rewording cannot drop one silently.
+        for phrase in (
+            "GET /api/issues/<KEY>?fields=description",     # 1. full description read
+            "inventory every pasted alert",
+            "`yt-issue get` does not return the description",
+            "**Explain every alert**",                       # 2. per-alert explanation
+            "including the YouTrack issue that resolved it",
+            "checked against live state",
+            "the system is not broken with evidence",        # 3. evidence for "not broken"
+            "`~/evidence/<KEY>/",
+            "**Log all of it in this ticket.**",             # 4. logged in the issue
+            "A chat summary does not count.",
+            "Never close this ticket without Kevin's explicit permission",  # 5. no closure
+            "treat anything ambiguous as no",
+        ):
+            self.assertIn(phrase, stored, phrase)
+
     def test_crlf_and_trailing_whitespace_still_verified(self):
         rc, out, err = self.run_script("crlf")
         self.assertEqual(rc, 0, err)
@@ -156,6 +181,15 @@ class Units(unittest.TestCase):
         d = cat.build_description(ALERT)
         self.assertTrue(d.startswith(cat.DESCRIPTION_PREFIX + "\n\n" + ALERT + "\n\n"))
         self.assertTrue(d.rstrip().endswith("tracked remediation."))
+
+    def test_skill_md_rules_match_required_work(self):
+        """AI-173: SKILL.md and REQUIRED_WORK carry the five rules worded the same."""
+        with open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8") as fh:
+            skill_md = fh.read()
+        self.assertEqual(len(cat.PR_RULES), 5)
+        for rule in cat.PR_RULES:
+            self.assertIn(rule, skill_md)
+            self.assertIn(rule, cat.REQUIRED_WORK)
 
     def test_empty_description_reported(self):
         p = cat.verify_issue({"summary": "s", "description": None}, "s", "x", "x")

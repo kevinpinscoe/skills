@@ -50,7 +50,15 @@ disable-model-invocation: true
 
 ## Required ticket work
 
-Every created problem ticket must direct its assigned agent to do the following work:
+Every created problem ticket must direct its assigned agent to follow these rules (AI-173, after PR-123, where the working agent read only the summary alert, called the system healthy without evidence, and closed the issue on an ambiguous message):
+
+1. **Read the full description first.** Before any analysis, read this ticket's description from the API (`GET /api/issues/<KEY>?fields=description`, or an equivalent that returns it) and inventory every pasted alert, not just the summary line, which is only the first alert. `yt-issue get` does not return the description and is not enough.
+2. **Explain every alert** (consolidated into events where they share a cause) in plain language: what the alert is and what it monitors; what happened; why it occurred, with confirmed facts kept apart from hypotheses; whether it is resolved now, checked against live state rather than assumed; if resolved, what resolved it (self-recovery, a human action or an AI action), including the YouTrack issue that resolved it; and if unresolved, the YouTrack issue tracking it, or a statement that none exists.
+3. **Back any claim that the system is not broken with evidence.** An expected alert, a deliberate pause or a transient must be shown, not asserted: journal lines, change log entries, the issue that authorized it, and current status output, quoted in this ticket or saved under `~/evidence/<KEY>/<timestamp>/` with the paths named in this ticket.
+4. **Log all of it in this ticket.** A chat summary does not count.
+5. **Never close this ticket without Kevin's explicit permission.** Report the findings, ask him plainly whether to close it, and treat anything ambiguous as no (the AI-29 closure rule).
+
+It must also direct the agent to do the following work:
 
 1. Consolidate related alerts that represent the same underlying condition into a single event. Do not treat repeated alerts for the same underlying condition as independent incidents unless the evidence shows they are separate events.
 2. For each event, determine the root cause or most likely cause from the available evidence, verify the current condition rather than assuming the alert remains active, and distinguish confirmed facts from hypotheses.
@@ -81,7 +89,7 @@ The ticket must also document:
 
 ## Success Criteria
 
-- A new issue exists in `Problem reports` (`PR`) with `Type = Problem`, `Status = To do`, `Assignee = Claude_Code`, `Date time entered` populated, the pasted alert text, and the required ticket-work instructions to investigate consolidated events, verify their current state, review existing related work, recommend only needed remediation and prevention, and document the results.
+- A new issue exists in `Problem reports` (`PR`) with `Type = Problem`, `Status = To do`, `Assignee = Claude_Code`, `Date time entered` populated, the pasted alert text, and the five working rules (read the full description, explain every alert with the resolving issue, evidence for any "not broken" claim, log it in the ticket, no closure without Kevin's permission) and the required ticket-work instructions to investigate consolidated events, verify their current state, review existing related work, recommend only needed remediation and prevention, and document the results.
 - Script output shows `CREATED: <issue-key> in <project>` and the issue's full URL, then `VERIFIED: <issue-key> …`, and exits `0`. Only then is the ticket proven to hold the pasted alerts, so the original messages can safely be deleted.
 - Exit `2` (`NOT VERIFIED`) means the issue was created but does not match what was sent, or could not be read back. Keep the originals and check the issue by hand.
 - Test harness: `python3 -m unittest discover -s youtrack-create-alert-ticket/tests -v` from the repo root (standard library only, a fake YouTrack on 127.0.0.1, never the real one) passes.
@@ -89,6 +97,7 @@ The ticket must also document:
 ## Notes
 
 - This skill only files the ticket — per `~/ai/directives/when-creating-a-youtrack-ticket.md` §11, filing an issue never touches the one-ticket-at-a-time lock, so `Status` is left at `To do` rather than moved to `In Progress`, and it creates no worktree or terminal-tab rename. The assigned agent's required ticket work may review existing `CHECKPOINT.md` files.
+- **The worked example is PR-123** (https://youtrack.kevininscoe.com/issue/PR-123): its rewritten analysis — every pasted alert explained, with evidence and the resolving issue, logged in the issue — is the shape of output the rules above expect.
 - **Checking a ticket's description by hand:** `yt-issue get` does not return the description field, so an empty-looking result there is not evidence the paste was lost (PR-122). Read `description` from the API directly, which is what this script's read-back does.
 - A `404` on create almost always means `Claude_Code` has not been added to the `PR` project's team yet — that is a per-project grant Kevin makes, not something this skill can fix.
 - If the paste needs to be abandoned mid-entry, `Ctrl-D` also ends input. Nothing is prompted for after the paste any more, so this is no longer the trap it was — but an empty block still aborts the run, which is the intended way out.
