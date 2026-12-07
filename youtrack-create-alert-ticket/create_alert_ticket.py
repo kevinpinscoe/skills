@@ -53,9 +53,26 @@ EXIT_NOT_VERIFIED = 2
 # Appended after the pasted alerts. Mirrors SKILL.md "Required ticket work";
 # keep the two in step.
 REQUIRED_WORK_HEADING = "## Required ticket work"
+
+# Rules that govern how the ticket is worked and closed (AI-173, after
+# PR-123). SKILL.md carries these five lines verbatim; the harness checks
+# both the filed description and SKILL.md against this tuple.
+PR_RULES = (
+    "1. **Read the full description first.** Before any analysis, read this ticket's description from the API (`GET /api/issues/<KEY>?fields=description`, or an equivalent that returns it) and inventory every pasted alert, not just the summary line, which is only the first alert. `yt-issue get` does not return the description and is not enough.",
+    "2. **Explain every alert** (consolidated into events where they share a cause) in plain language: what the alert is and what it monitors; what happened; why it occurred, with confirmed facts kept apart from hypotheses; whether it is resolved now, checked against live state rather than assumed; if resolved, what resolved it (self-recovery, a human action or an AI action), including the YouTrack issue that resolved it; and if unresolved, the YouTrack issue tracking it, or a statement that none exists.",
+    "3. **Back any claim that the system is not broken with evidence.** An expected alert, a deliberate pause or a transient must be shown, not asserted: journal lines, change log entries, the issue that authorized it, and current status output, quoted in this ticket or saved under `~/evidence/<KEY>/<timestamp>/` with the paths named in this ticket.",
+    "4. **Log all of it in this ticket.** A chat summary does not count.",
+    "5. **Never close this ticket without Kevin's explicit permission.** Report the findings, ask him plainly whether to close it, and treat anything ambiguous as no (the AI-29 closure rule).",
+)
+PR_RULES_BLOCK = "\n".join(PR_RULES)
+
 REQUIRED_WORK = f"""{REQUIRED_WORK_HEADING}
 
-The agent assigned to this ticket must:
+The agent assigned to this ticket must follow these rules:
+
+{PR_RULES_BLOCK}
+
+The agent assigned to this ticket must also:
 
 1. Consolidate related alerts that represent the same underlying condition into a single event. Do not treat repeated alerts for the same underlying condition as independent incidents unless the evidence shows they are separate events.
 2. For each event, determine the root cause or most likely cause from the available evidence, verify the current condition rather than assuming the alert remains active, and distinguish confirmed facts from hypotheses.
