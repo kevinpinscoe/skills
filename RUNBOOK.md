@@ -340,10 +340,15 @@ a `>` blockquote, and Prerequisites, Instructions and Success Criteria in order 
 Notes optional). Additional sections are allowed. A `FAIL` line names each problem, and the run
 exits 1.
 
-The validator also checks `synced/` (AI-189): it fails when `git ls-files -- synced` is
-non-empty or when a file under the top-level `synced/` is not ignored, and prints
-`ok   not tracked, and every file under it is ignored` otherwise. A nested `foo/synced/` is not
-affected. Outside a Git checkout, or when `--root` is not the top of one, it prints `skipped`.
+The validator also checks `synced/` (AI-189). It fails when `git ls-files -- synced` is
+non-empty, when a file under the top-level `synced/` is not ignored, or when the repository's
+own `.gitignore` does not ignore `synced/` through the root-anchored `/synced/` rule. The rule is
+checked even when `synced/` does not exist yet, so a fresh clone is protected before Claude Code
+first syncs; a negated, unanchored or `.git/info/exclude`-only rule fails. Otherwise it prints
+`ok   not tracked, ignored by the root-anchored /synced/ rule`. A nested `foo/synced/` is not
+affected. The check is skipped (`skipped`) only when `--root` is genuinely outside a Git
+checkout, or below its top. Inside a checkout it fails closed: if Git cannot run or a Git
+command fails, the run fails with `Git check failed … (failing closed)` and names the command.
 
 The validator only reads. It runs no skill, changes no setting, and writes no file. It does not
 follow the `vanco-skills` symlinks to identify skills: it lists them separately as linked
@@ -427,7 +432,8 @@ repo owns. The other six `youtrack-*` skills are owned here. Only
 | `git status` still shows changes under `synced/` (usually `manifest.json`) | The checkout predates the AI-189 untrack and has not been migrated | Do not commit, stash or pull. Migrate it with Step 5 (`inspect`, then `migrate` with Claude Code stopped) |
 | `git pull` fails with `Your configuration specifies to merge with the ref 'refs/heads/AI-189-guard--run-scripts-migrate-synced-untrack-first'` | The AI-189 pull guard is installed and the checkout has not been migrated | Expected until Step 5b runs; `migrate` removes the guard on success. Never work around it with `git pull origin main` or `git merge origin/main` |
 | `validate_skills.py` reports files under `synced/` tracked by Git | Something was committed with `git add -f`, or PR2 was reverted | Fix forward in a pull request: `git rm -r --cached synced` (files stay on disk). Re-tracking `synced/` needs Kevin's approval |
-| `validate_skills.py` reports files under `synced/` not ignored | `/synced/` was removed from `.gitignore` | Restore the root-anchored `/synced/` line in `.gitignore` |
+| `validate_skills.py` reports `synced/` not ignored, or ignored by some other rule | `/synced/` was removed from `.gitignore`, re-included by a later `!` rule, unanchored, or moved to `.git/info/exclude` | Restore the root-anchored `/synced/` line in the repository `.gitignore`, with no later rule re-including it |
+| `validate_skills.py` reports `Git check failed … (failing closed)` | Git is not installed, the checkout's `.git` is broken, or a Git command failed | Fix Git or the checkout and rerun. The check never skips inside a checkout, so this is never a pass |
 | `claude: command not found` in a `run.sh` | Non-interactive shell without `~/.local/bin` on `PATH` | The wrappers call `$HOME/.local/bin/claude` by absolute path; update the path if the CLI moved |
 | A `vanco-skills` symlink (`jira-*`, some `youtrack-*`) is broken or missing | `vanco-skills` was moved, the link was clobbered, or it is an old absolute link | Run `bash ~/.claude/skills/install.sh`; it recreates the relative link (`../../Projects/private/vanco-skills/skills/<name>`) and reports `ok` for correct ones |
 | `install.sh` prints `skip: … is not ~/.claude/skills` | The clone is elsewhere (the work Mac's `~/Projects/public/skills`, or an `ai-wt/` worktree), where the committed relative links cannot resolve | Expected — nothing was changed. On the Mac, `~/.claude/skills` is wired by `~/Projects/private/vanco-skills/wire-claude-skills.sh`. Set `VANCO_ROOT` only for a deliberate local rewrite |

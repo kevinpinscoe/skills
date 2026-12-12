@@ -217,7 +217,9 @@ Claude Code alone:
 
 - **Never committed.** `.gitignore` carries the root-anchored `/synced/` (a nested `foo/synced/`
   is unaffected), and nothing under it is tracked. Never `git add` anything there, `-f`
-  included. `validate_skills.py` fails if a file under `synced/` is tracked or not ignored.
+  included. `validate_skills.py` fails if a file under `synced/` is tracked or not ignored, or
+  if `.gitignore` loses the `/synced/` rule, even in a fresh clone where `synced/` does not
+  exist yet.
 - **A fresh clone has no `synced/`.** It appears only after Claude Code syncs on that host, and
   each host's copy is that host's own; there is nothing to pull or push.
 - **Do not edit it by hand.** The next sync overwrites any edit, and Git keeps no history of it.

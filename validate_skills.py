@@ -27,8 +27,11 @@ relative links resolve only when this repo is checked out at ~/.claude/skills.
 synced/ belongs to Claude Code, which writes the skills synced in from
 claude.ai there (AI-189). It must never be committed: the run also fails when
 `git ls-files -- synced` is non-empty or when a file under the top-level
-synced/ is not ignored. A nested foo/synced/ is not affected. The check is
-skipped when --root is not the top of a Git checkout.
+synced/ is not ignored, and also when the repository .gitignore lacks the
+root-anchored /synced/ rule, even before the directory exists. A nested
+foo/synced/ is not affected. The check is skipped only when --root is genuinely
+outside a Git checkout (or below its top); inside one, any Git failure fails the
+run rather than skipping it.
 
 The script only reads. It runs no skill, changes no setting and writes no file.
 
@@ -68,36 +71,82 @@ def gitignored(root, names):
     return {line.strip().rstrip("/") for line in out.stdout.splitlines() if line.strip()}
 
 
-def git_lines(root, *args):
-    """Return git's NUL-separated output lines, or None when git cannot run here."""
+SYNCED_RULES = ("/synced/", "/synced")  # root-anchored: a nested foo/synced/ stays unaffected
+
+
+class GitFailure(Exception):
+    """git could not run, or failed unexpectedly, inside a Git checkout."""
+
+
+def run_git(root, *args, ok=(0,)):
+    """Run git in root; return (returncode, stdout). Raise GitFailure on any other outcome."""
     try:
         out = subprocess.run(["git", "--no-optional-locks", "-C", root, *args],
                              capture_output=True, text=True)
-    except OSError:
-        return None
+    except OSError as exc:
+        raise GitFailure(f"git could not run: {exc}") from exc
+    if out.returncode not in ok:
+        detail = (out.stderr or out.stdout).strip().splitlines()
+        raise GitFailure(f"git {' '.join(args)} exited {out.returncode}"
+                         + (f": {detail[-1]}" if detail else ""))
+    return out.returncode, out.stdout
+
+
+def checkout_top(root):
+    """Return True when root is the top of a Git checkout, False when it is genuinely
+    outside one (or a subdirectory of one), and raise GitFailure when Git is broken.
+
+    Outside means: no .git entry at root and git itself says "not a git repository".
+    A .git entry that git cannot use, or git missing where .git exists, fails closed.
+    """
+    has_dotgit = os.path.lexists(os.path.join(root, ".git"))
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "-C", root,
+                              "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError as exc:
+        if has_dotgit:
+            raise GitFailure(f"{root}/.git exists but git could not run: {exc}") from exc
+        return False
     if out.returncode != 0:
-        return None
-    return [x for x in out.stdout.split("\0") if x]
+        if not has_dotgit and "not a git repository" in out.stderr:
+            return False
+        detail = out.stderr.strip().splitlines()
+        raise GitFailure(f"git rev-parse --show-toplevel exited {out.returncode}"
+                         + (f": {detail[-1]}" if detail else ""))
+    top = out.stdout.strip()
+    if top and os.path.realpath(top) == os.path.realpath(root):
+        return True
+    if has_dotgit:
+        raise GitFailure(f"{root} has a .git entry but git reports the top as {top!r}")
+    return False
 
 
 def synced_problems(root):
     """Problems with the top-level synced/ (AI-189), or None outside a Git checkout.
 
-    synced/ is Claude Code's: it must be neither tracked nor present-but-unignored.
-    Pathspecs are relative to the checkout's top, so a nested foo/synced/ is
-    never matched.
+    synced/ is Claude Code's: it must be neither tracked nor present-but-unignored, and
+    the repository's own .gitignore must carry the root-anchored /synced/ rule whether
+    or not the directory exists yet. Inside a checkout every Git failure is a problem
+    (fail closed); only a genuinely non-Git root is skipped.
     """
-    top = git_lines(root, "rev-parse", "--show-toplevel")  # one line, no -z support
-    if not top or not top[0].strip():
-        return None
-    if os.path.realpath(top[0].strip()) != os.path.realpath(root):
-        return None
-    tracked = git_lines(root, "ls-files", "-z", "--", ":(top,literal)synced")
-    unignored = git_lines(root, "ls-files", "-z", "--others", "--exclude-standard",
-                          "--", ":(top,literal)synced")
-    if tracked is None or unignored is None:
-        return None
+    try:
+        if not checkout_top(root):
+            return None
+        spec = ":(top,literal)synced"
+        _, tracked = run_git(root, "ls-files", "-z", "--", spec)
+        _, unignored = run_git(root, "ls-files", "-z", "--others", "--exclude-standard",
+                               "--", spec)
+        rc_dir, _ = run_git(root, "check-ignore", "-q", "--no-index", "synced/", ok=(0, 1))
+        rc_file, _ = run_git(root, "check-ignore", "-q", "--no-index",
+                             "synced/probe/manifest.json", ok=(0, 1))
+        rc_v, verbose = run_git(root, "check-ignore", "-v", "--no-index", "synced/",
+                                ok=(0, 1))
+    except GitFailure as exc:
+        return [f"Git check failed, so synced/ could not be verified (failing closed): {exc}"]
+
     problems = []
+    tracked = [x for x in tracked.split("\0") if x]
+    unignored = [x for x in unignored.split("\0") if x]
     if tracked:
         problems.append(f"{len(tracked)} file(s) under synced/ are tracked by Git "
                         f"(first: {tracked[0]}); synced/ is Claude Code's and is never "
@@ -105,6 +154,16 @@ def synced_problems(root):
     if unignored:
         problems.append(f"{len(unignored)} file(s) under synced/ are not ignored "
                         f"(first: {unignored[0]}); .gitignore must keep /synced/")
+    source = pattern = ""
+    if rc_v == 0 and verbose.strip():
+        source, _, pattern = verbose.split("\t", 1)[0].split(":", 2)
+    if rc_dir != 0 or rc_file != 0:
+        problems.append("synced/ is not ignored (checked even when the directory does not "
+                        "exist yet): the repository .gitignore must carry the root-anchored "
+                        "/synced/ rule, with no later rule re-including it")
+    elif source != ".gitignore" or pattern not in SYNCED_RULES:
+        problems.append(f"synced/ is ignored by {pattern!r} from {source or '?'}, not by the "
+                        "root-anchored /synced/ rule in the repository .gitignore")
     return problems
 
 
@@ -268,7 +327,7 @@ def main(argv=None):
         for p in synced:
             print(f"  FAIL {p}")
     else:
-        print("  ok   not tracked, and every file under it is ignored")
+        print("  ok   not tracked, ignored by the root-anchored /synced/ rule")
     return 1 if failures or synced else 0
 
 
