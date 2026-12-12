@@ -131,8 +131,8 @@ journalctl --since "$WIN_START" --until "$WIN_END" --no-pager -o short-iso \
 ```
 
 For each hit, note the time, the unit or job, and the name that failed. Then answer FLDW-117's
-question 3: are the failed names all `kevininscoe.com` names (Linode authoritative DNS), or are
-other domains affected too?
+question 3: are the failed names all `kevininscoe.com` names (Cloudflare authoritative DNS;
+Linode before KHC-192), or are other domains affected too?
 
 #### 4b. dockerd's embedded resolver — timeout bursts
 
@@ -217,7 +217,7 @@ cat /etc/systemd/resolved.conf.d/*.conf
   ```
 
 - **Tailscale**, when the failed name is a tailnet host (`*.network.kevininscoe.com`). The name
-  itself is served by Linode DNS, so a failure there is still a resolver problem, but note
+  itself is served by Cloudflare DNS, so a failure there is still a resolver problem, but note
   whether `tailscaled` logged anything in the window:
 
   ```bash

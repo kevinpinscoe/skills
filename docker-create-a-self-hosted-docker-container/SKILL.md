@@ -16,7 +16,7 @@ disable-model-invocation: true
 - `~/tools/free-port` present and executable
 - `~/admin/create-kevin-dns-alias.sh` present
 - `~/admin/certbot-request.sh` present
-- Linode DNS API key in OpenBao at `linode/api/dns-key`, readable through `parzival`. Neither DNS nor TLS needs a file on disk: `create-kevin-dns-alias.sh` reads the key with `parzival get --as ansible`, and certbot's `linode-creds` pre and post hooks write it to a tmpfs INI and shred it afterwards. `~/.secrets/certbot.ini` and `~/.secrets/kevin-linode.pat` no longer exist.
+- The shared Cloudflare API token in home OpenBao at `cloudflare/api/admin-temp` (field `token`; the path name is historical, the token is permanent), readable through `parzival`. k-fed DNS is hosted on Cloudflare (KHC-192; Linode before), and every `kevininscoe.com` record is created DNS-only (`proxied: false`). Neither DNS nor TLS needs a file on disk: an AI session runs `create-kevin-dns-alias.sh` under `parzival exec --as ai cloudflare-admin-temp -- bash ~/admin/create-kevin-dns-alias.sh <alias>` (Kevin, interactively, runs it bare and it reads the token with `parzival get --as ansible`), and certbot's `cloudflare-creds` pre and post hooks write the token to a tmpfs INI and shred it afterwards. A new first-level subdomain is already covered by the `*.kevininscoe.com` wildcard certificate, so no reissue is needed. `~/.secrets/certbot.ini`, `~/.secrets/kevin-linode.pat` and the old Linode key `linode/api/dns-key` are not used.
 - On the FLDW only: the YouTrack issue helper `~/Projects/private/youtrack.kevininscoe.com/scripts/yt-issue/run.sh`, `parzival`, and `yt-elapsed`, for the FC issue in Step 3
 
 ## Parameters
