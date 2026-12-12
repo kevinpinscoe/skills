@@ -232,6 +232,22 @@ disable-model-invocation: true
       automatically. Ask the user whether to push to their fork remote, and remind them that
       contributing to the original project requires opening a PR from the fork to upstream.
 
+4b. **The skills repository and `synced/` (AI-189).** `synced/` in the skills checkout
+    (`~/.claude/skills`) is written by Claude Code and is being taken out of Git. The checkout
+    is **not migrated yet** when `git status` shows changes under `synced/` (usually a
+    `manifest.json`), or when step 5 finds no upstream because the AI-189 pull guard is installed
+    (`git config --get branch.main.merge` then names
+    `refs/heads/AI-189-guard--run-scripts-migrate-synced-untrack-first`). Tell the user so, and
+    that the procedure is `RUNBOOK.md` → "Step 5 — Migrating a checkout past the `synced/`
+    untrack (AI-189)". Then:
+    - **never stage or commit anything under `synced/`**;
+    - never pull or merge it by hand (`git pull origin main` and `git merge origin/main` get
+      past the guard and are unsafe here);
+    - never remove the guard;
+    - never restore, reset, stash, clean or discard anything to make the pull work;
+    - report the repository as skipped for this reason, and carry on with other changes in it
+      only if they are outside `synced/`.
+
 5. **Pull safely** — fetch and inspect upstream before merging:
    - Run `git fetch --prune`.
    - Determine the current branch and its upstream with `git rev-parse --abbrev-ref HEAD` and `git rev-parse --abbrev-ref --symbolic-full-name @{u}`.
