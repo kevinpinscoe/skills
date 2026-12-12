@@ -189,10 +189,11 @@ prefix back out of the name would be ambiguous).
 │   └── run.sh
 ├── youtrack-report-a-problem/                          # symlink → vanco-skills
 ├── youtrack-sync-jira-ticket-status-with-youtrack/     # symlink → vanco-skills
-├── synced/            # claude.ai skills synced in by Claude Code — tracked, see below
+├── synced/            # claude.ai skills — Claude Code's, never committed (gitignored), see below
+├── scripts/           # repo tooling, not skills: the AI-189 migration script and its harness
 ├── install.sh
 ├── sync-skill-overrides.sh   # per-host: keeps untracked skills out of model context
-├── validate_skills.py    # read-only owned-skill compliance check (RUNBOOK.md Verification)
+├── validate_skills.py    # read-only owned-skill compliance check; also fails if synced/ is tracked
 ├── test_validate_skills.py   # its offline tests, run against temporary fixtures
 ├── template.md
 ├── mise.toml          # pins Python for the skill helper scripts
@@ -208,15 +209,25 @@ the chooser without the tool needing to know anything about it specifically.
 
 ### Skills synced in from claude.ai
 
-`synced/` is not a skill directory. Claude Code writes the claude.ai account's skills into it
-(`docx`, `pdf`, `pptx`, `xlsx`, `deep-research` and others), one level further down, under an
-ID-named directory. Each sync is committed here as a `chore: sync claude.ai …` commit, so a
-change to one of those skills shows up as a diff. `manifest.json` is tracked; the
-per-machine `.last-complete-round` marker is gitignored.
+`synced/` is not a skill directory, and it is not this repository's. Claude Code writes the
+claude.ai account's skills into it (`docx`, `pdf`, `pptx`, `xlsx`, `deep-research` and others),
+one level further down under an ID-named directory, with a `manifest.json` and a
+`.last-complete-round` marker, and rewrites it on every host's sync. Since AI-189 it belongs to
+Claude Code alone:
 
-Nothing in `synced/` is written or maintained in this repo, so do not edit it by hand. The
-chooser does not list it, because `synced/` itself holds neither a `SKILL.md` nor a `run.sh`.
-`sync-skill-overrides.sh` does not look inside it either.
+- **Never committed.** `.gitignore` carries the root-anchored `/synced/` (a nested `foo/synced/`
+  is unaffected), and nothing under it is tracked. Never `git add` anything there, `-f`
+  included. `validate_skills.py` fails if a file under `synced/` is tracked or not ignored, or
+  if `.gitignore` loses the `/synced/` rule, even in a fresh clone where `synced/` does not
+  exist yet.
+- **A fresh clone has no `synced/`.** It appears only after Claude Code syncs on that host, and
+  each host's copy is that host's own; there is nothing to pull or push.
+- **Do not edit it by hand.** The next sync overwrites any edit, and Git keeps no history of it.
+
+The chooser does not list it, because `synced/` itself holds neither a `SKILL.md` nor a
+`run.sh`. `sync-skill-overrides.sh` does not look inside it either. A checkout made before
+AI-189 that still tracks `synced/` is migrated with `scripts/migrate-synced-untrack.sh`
+(RUNBOOK.md), never with a plain `git pull`.
 
 ### Skills bridged in from `vanco-skills`
 

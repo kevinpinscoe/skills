@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -223,12 +224,172 @@ class ValidatorTests(unittest.TestCase):
             self.skipTest("git not installed")
         subprocess.run(["git", "init", "-q", self.repo.root], check=True)
         with open(os.path.join(self.repo.root, ".gitignore"), "w") as fh:
-            fh.write("scratch-dir/\n")
+            fh.write("/synced/\nscratch-dir/\n")
         os.makedirs(os.path.join(self.repo.root, "scratch-dir"))
         self.repo.skill("food-make-tea")
         code, out = self.repo.run()
         self.assertEqual(code, 0)
         self.assertNotIn("scratch-dir", out)
+
+    # --- synced/ is Claude Code's and is never committed (AI-189 PR3) ---
+
+    def git_repo(self, gitignore="/synced/\n"):
+        if shutil.which("git") is None:
+            self.skipTest("git not installed")
+        subprocess.run(["git", "init", "-q", self.repo.root], check=True)
+        if gitignore is not None:
+            with open(os.path.join(self.repo.root, ".gitignore"), "w") as fh:
+                fh.write(gitignore)
+        self.repo.skill("food-make-tea")
+
+    def synced_file(self, rel="acct_org/manifest.json"):
+        path = os.path.join(self.repo.root, "synced", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{}\n")
+        return os.path.join("synced", rel)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo.root, *args], check=True,
+                       capture_output=True)
+
+    def test_ignored_synced_passes(self):
+        self.git_repo()
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok   not tracked, ignored by the root-anchored /synced/ rule", out)
+
+    def test_tracked_synced_fails(self):
+        # harness S10: a deliberate `git add -f synced/...` must make the run fail
+        self.git_repo()
+        self.git("add", "-f", self.synced_file())
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("under synced/ are tracked by Git", out)
+        self.assertIn("git rm -r --cached synced", out)
+
+    def test_unignored_synced_fails(self):
+        self.git_repo(gitignore=None)
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("under synced/ are not ignored", out)
+
+    def test_nested_synced_is_unaffected(self):
+        self.git_repo()
+        nested = os.path.join(self.repo.root, "food-make-tea", "synced")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "data.txt"), "w") as fh:
+            fh.write("x\n")
+        self.git("add", "food-make-tea/synced/data.txt")
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok   not tracked", out)
+
+    # --- the ignore rule itself, checked even before synced/ exists ---
+
+    def test_fresh_clone_without_synced_passes_with_rule(self):
+        self.git_repo()
+        self.assertFalse(os.path.exists(os.path.join(self.repo.root, "synced")))
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ignored by the root-anchored /synced/ rule", out)
+
+    def test_missing_rule_fails_without_synced_dir(self):
+        self.git_repo(gitignore="scratch-dir/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("synced/ is not ignored (checked even when the directory does not exist", out)
+
+    def test_negated_rule_is_ineffective(self):
+        self.git_repo(gitignore="/synced/\n!/synced/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("synced/ is not ignored", out)
+
+    def test_files_reincluded_under_synced_fail(self):
+        self.git_repo(gitignore="/synced/*\n!/synced/*/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("synced/ is not ignored", out)
+
+    def test_unanchored_rule_is_not_accepted(self):
+        self.git_repo(gitignore="synced/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not by the root-anchored /synced/ rule", out)
+
+    def test_rule_only_in_info_exclude_is_not_accepted(self):
+        self.git_repo(gitignore=None)
+        with open(os.path.join(self.repo.root, ".git", "info", "exclude"), "a") as fh:
+            fh.write("/synced/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not by the root-anchored /synced/ rule", out)
+
+    def test_nested_synced_ignore_rules_do_not_matter(self):
+        # a nested foo/synced/ is neither required nor forbidden to be ignored
+        self.git_repo(gitignore="/synced/\nfood-make-tea/synced/\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+
+    # --- fail closed inside a checkout; skip only outside one ---
+
+    def test_broken_dot_git_fails_closed(self):
+        self.repo.skill("food-make-tea")
+        with open(os.path.join(self.repo.root, ".git"), "w") as fh:
+            fh.write("gitdir: /nonexistent/ai-196-test\n")
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("failing closed", out)
+
+    def test_git_missing_inside_checkout_fails_closed(self):
+        self.git_repo()
+        real = subprocess.run
+
+        def no_git(cmd, *a, **kw):
+            if cmd and cmd[0] == "git":
+                raise FileNotFoundError("git")
+            return real(cmd, *a, **kw)
+
+        with mock.patch.object(vs.subprocess, "run", side_effect=no_git):
+            code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("git could not run", out)
+        self.assertIn("failing closed", out)
+
+    def test_git_missing_outside_checkout_skips(self):
+        self.repo.skill("food-make-tea")
+        with mock.patch.object(vs.subprocess, "run", side_effect=FileNotFoundError("git")):
+            code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped", out)
+
+    def test_inventory_command_failure_fails_closed(self):
+        self.git_repo()
+        real = subprocess.run
+        for failing in ("ls-files", "check-ignore"):
+            with self.subTest(failing=failing):
+                def broken(cmd, *a, **kw):
+                    if cmd and cmd[0] == "git" and failing in cmd \
+                            and "--show-toplevel" not in cmd:
+                        return subprocess.CompletedProcess(cmd, 128, "", "fatal: simulated failure\n")
+                    return real(cmd, *a, **kw)
+
+                with mock.patch.object(vs.subprocess, "run", side_effect=broken):
+                    code, out = self.repo.run()
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"git {failing}", out)
+                self.assertIn("simulated failure", out)
+                self.assertIn("failing closed", out)
+
+    def test_synced_check_skipped_outside_git(self):
+        self.repo.skill("food-make-tea")
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped: --root is not the top of a Git checkout", out)
 
     def test_linked_skills_are_reported_and_never_fail(self):
         other = tempfile.mkdtemp(prefix="other-repo-")

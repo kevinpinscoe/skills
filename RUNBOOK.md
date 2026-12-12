@@ -36,8 +36,8 @@ Its working tree is `~/.claude/skills` — Claude Code's own officially-recogniz
 The `get-shit-done` plugin's ~65 `gsd-*` directories that used to share it were removed on
 2026-11-20 (AI-146); `.gitignore` still excludes `gsd-*` as a guard. See `README.md` →
 "Structure" for the full model. It also
-holds `synced/`, the claude.ai skills Claude Code syncs in, which is tracked but not maintained
-here.
+holds `synced/`, the claude.ai skills Claude Code syncs in. That directory belongs to Claude Code:
+it is gitignored, never committed, and absent from a fresh clone until Claude Code syncs (AI-189).
 
 ---
 
@@ -196,10 +196,14 @@ missing from the chooser has no `SKILL.md` or `run.sh`, or is matched by `.gitig
 
 ### Step 5 — Migrating a checkout past the `synced/` untrack (AI-189)
 
-`synced/` is written by Claude Code, not by this repository. AI-189 stops Git tracking it in two
-pull requests: PR1 ships `scripts/migrate-synced-untrack.sh`, and a later PR2 removes `synced/`
-from the index and ignores it. **An ordinary `git pull` of PR2 is unsafe on an existing
-checkout.** On a clean checkout Git deletes every file under `synced/`; on one whose
+**Status:** the FLDW and `core` were migrated on 2026-12-12 (AI-194, AI-195) and pull normally
+again; the work Mac and `mac-container` follow 5d. This step is now needed only for a checkout
+that still predates PR2 (an old clone, or a host that was offline). A new clone needs nothing.
+
+`synced/` is written by Claude Code, not by this repository. AI-189 stopped Git tracking it in two
+pull requests: PR1 shipped `scripts/migrate-synced-untrack.sh`, and PR2 (#61, `b53b800`) removed
+`synced/` from the index and ignored it. **An ordinary `git pull` across PR2 is unsafe on a
+checkout that still tracks `synced/`.** On a clean checkout Git deletes every file under `synced/`; on one whose
 `manifest.json` Claude Code has changed, it refuses. Every existing checkout, the FLDW included,
 therefore crosses PR2 with the script, never with `git pull`.
 
@@ -336,6 +340,16 @@ a `>` blockquote, and Prerequisites, Instructions and Success Criteria in order 
 Notes optional). Additional sections are allowed. A `FAIL` line names each problem, and the run
 exits 1.
 
+The validator also checks `synced/` (AI-189). It fails when `git ls-files -- synced` is
+non-empty, when a file under the top-level `synced/` is not ignored, or when the repository's
+own `.gitignore` does not ignore `synced/` through the root-anchored `/synced/` rule. The rule is
+checked even when `synced/` does not exist yet, so a fresh clone is protected before Claude Code
+first syncs; a negated, unanchored or `.git/info/exclude`-only rule fails. Otherwise it prints
+`ok   not tracked, ignored by the root-anchored /synced/ rule`. A nested `foo/synced/` is not
+affected. The check is skipped (`skipped`) only when `--root` is genuinely outside a Git
+checkout, or below its top. Inside a checkout it fails closed: if Git cannot run or a Git
+command fails, the run fails with `Git check failed … (failing closed)` and names the command.
+
 The validator only reads. It runs no skill, changes no setting, and writes no file. It does not
 follow the `vanco-skills` symlinks to identify skills: it lists them separately as linked
 skills, which never fail the run. A link it reports as `does not resolve here` is **expected**
@@ -415,6 +429,11 @@ repo owns. The other six `youtrack-*` skills are owned here. Only
 | A skill is not listed in the chooser | No `run.sh`/`SKILL.md`, or excluded by `.gitignore` | Add one, check `.gitignore`, or launch its `run.sh` directly |
 | `validate_skills.py` reports `FAIL` for a skill the chooser lists | Listing needs only one of `SKILL.md`/`run.sh`; compliance needs both and the template's structure | Fix each problem the `FAIL` lines name; the chooser listing it is not evidence it complies |
 | `validate_skills.py` fails a new top-level directory that is not a skill | The directory is not in the validator's `NON_SKILL_DIRS` and is not gitignored | Gitignore it if it is local junk, or add it to `NON_SKILL_DIRS` if it is tracked infrastructure |
+| `git status` still shows changes under `synced/` (usually `manifest.json`) | The checkout predates the AI-189 untrack and has not been migrated | Do not commit, stash or pull. Migrate it with Step 5 (`inspect`, then `migrate` with Claude Code stopped) |
+| `git pull` fails with `Your configuration specifies to merge with the ref 'refs/heads/AI-189-guard--run-scripts-migrate-synced-untrack-first'` | The AI-189 pull guard is installed and the checkout has not been migrated | Expected until Step 5b runs; `migrate` removes the guard on success. Never work around it with `git pull origin main` or `git merge origin/main` |
+| `validate_skills.py` reports files under `synced/` tracked by Git | Something was committed with `git add -f`, or PR2 was reverted | Fix forward in a pull request: `git rm -r --cached synced` (files stay on disk). Re-tracking `synced/` needs Kevin's approval |
+| `validate_skills.py` reports `synced/` not ignored, or ignored by some other rule | `/synced/` was removed from `.gitignore`, re-included by a later `!` rule, unanchored, or moved to `.git/info/exclude` | Restore the root-anchored `/synced/` line in the repository `.gitignore`, with no later rule re-including it |
+| `validate_skills.py` reports `Git check failed … (failing closed)` | Git is not installed, the checkout's `.git` is broken, or a Git command failed | Fix Git or the checkout and rerun. The check never skips inside a checkout, so this is never a pass |
 | `claude: command not found` in a `run.sh` | Non-interactive shell without `~/.local/bin` on `PATH` | The wrappers call `$HOME/.local/bin/claude` by absolute path; update the path if the CLI moved |
 | A `vanco-skills` symlink (`jira-*`, some `youtrack-*`) is broken or missing | `vanco-skills` was moved, the link was clobbered, or it is an old absolute link | Run `bash ~/.claude/skills/install.sh`; it recreates the relative link (`../../Projects/private/vanco-skills/skills/<name>`) and reports `ok` for correct ones |
 | `install.sh` prints `skip: … is not ~/.claude/skills` | The clone is elsewhere (the work Mac's `~/Projects/public/skills`, or an `ai-wt/` worktree), where the committed relative links cannot resolve | Expected — nothing was changed. On the Mac, `~/.claude/skills` is wired by `~/Projects/private/vanco-skills/wire-claude-skills.sh`. Set `VANCO_ROOT` only for a deliberate local rewrite |
@@ -464,8 +483,12 @@ journalctl --user -u <skill-name>.service -n 100
   - The two dead legacy directories that used to sit under `skills/daily/` and
     `skills/task-management/` (an empty, no-`SKILL.md` directory and a misspelled empty one) were
     dropped entirely during the FSM-3 flattening rather than migrated — nothing to track here now.
-  - `synced/` changes whenever Claude Code syncs the claude.ai skills, which leaves the working
-    tree modified until the change is committed as a `chore: sync claude.ai …` commit.
+  - `synced/` is rewritten whenever Claude Code syncs the claude.ai skills. Since AI-189 it is
+    gitignored and never committed, so a sync no longer leaves the working tree modified and no
+    `chore: sync claude.ai …` commits are made. The validator fails if it is ever tracked again.
+  - `.git/ai-189-migrate.lock` stays in a migrated checkout. It is the migration script's own
+    lock file, not a Git lock, and is harmless; `check-git-repos` may report the repo `LOCKED`
+    because of it.
   - `validate_skills.py` encodes `template.md`'s required sections and order, and the list of
     tracked non-skill directories (`NON_SKILL_DIRS`). A change to either has to be made in the
     validator and its tests in the same pull request.
