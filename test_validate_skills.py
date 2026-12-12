@@ -230,6 +230,69 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("scratch-dir", out)
 
+    # --- synced/ is Claude Code's and is never committed (AI-189 PR3) ---
+
+    def git_repo(self, gitignore="/synced/\n"):
+        if shutil.which("git") is None:
+            self.skipTest("git not installed")
+        subprocess.run(["git", "init", "-q", self.repo.root], check=True)
+        if gitignore is not None:
+            with open(os.path.join(self.repo.root, ".gitignore"), "w") as fh:
+                fh.write(gitignore)
+        self.repo.skill("food-make-tea")
+
+    def synced_file(self, rel="acct_org/manifest.json"):
+        path = os.path.join(self.repo.root, "synced", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{}\n")
+        return os.path.join("synced", rel)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.repo.root, *args], check=True,
+                       capture_output=True)
+
+    def test_ignored_synced_passes(self):
+        self.git_repo()
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok   not tracked, and every file under it is ignored", out)
+
+    def test_tracked_synced_fails(self):
+        # harness S10: a deliberate `git add -f synced/...` must make the run fail
+        self.git_repo()
+        self.git("add", "-f", self.synced_file())
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("under synced/ are tracked by Git", out)
+        self.assertIn("git rm -r --cached synced", out)
+
+    def test_unignored_synced_fails(self):
+        self.git_repo(gitignore=None)
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("under synced/ are not ignored", out)
+
+    def test_nested_synced_is_unaffected(self):
+        self.git_repo()
+        nested = os.path.join(self.repo.root, "food-make-tea", "synced")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "data.txt"), "w") as fh:
+            fh.write("x\n")
+        self.git("add", "food-make-tea/synced/data.txt")
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok   not tracked", out)
+
+    def test_synced_check_skipped_outside_git(self):
+        self.repo.skill("food-make-tea")
+        self.synced_file()
+        code, out = self.repo.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped: --root is not the top of a Git checkout", out)
+
     def test_linked_skills_are_reported_and_never_fail(self):
         other = tempfile.mkdtemp(prefix="other-repo-")
         self.addCleanup(shutil.rmtree, other)

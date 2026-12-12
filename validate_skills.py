@@ -24,13 +24,19 @@ the SKILL.md frontmatter sets disable-model-invocation; that is informational
 only. A link that does not resolve is reported as host-specific: the committed
 relative links resolve only when this repo is checked out at ~/.claude/skills.
 
+synced/ belongs to Claude Code, which writes the skills synced in from
+claude.ai there (AI-189). It must never be committed: the run also fails when
+`git ls-files -- synced` is non-empty or when a file under the top-level
+synced/ is not ignored. A nested foo/synced/ is not affected. The check is
+skipped when --root is not the top of a Git checkout.
+
 The script only reads. It runs no skill, changes no setting and writes no file.
 
 Usage:
   python3 validate_skills.py [--root DIR]
 
-Exit status: 0 when every owned skill complies, 1 when any does not, 2 on a
-usage error.
+Exit status: 0 when every owned skill complies and synced/ is neither tracked
+nor unignored, 1 otherwise, 2 on a usage error.
 """
 
 import argparse
@@ -60,6 +66,46 @@ def gitignored(root, names):
     if out.returncode not in (0, 1):  # 128: not a git repository
         return set()
     return {line.strip().rstrip("/") for line in out.stdout.splitlines() if line.strip()}
+
+
+def git_lines(root, *args):
+    """Return git's NUL-separated output lines, or None when git cannot run here."""
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "-C", root, *args],
+                             capture_output=True, text=True)
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    return [x for x in out.stdout.split("\0") if x]
+
+
+def synced_problems(root):
+    """Problems with the top-level synced/ (AI-189), or None outside a Git checkout.
+
+    synced/ is Claude Code's: it must be neither tracked nor present-but-unignored.
+    Pathspecs are relative to the checkout's top, so a nested foo/synced/ is
+    never matched.
+    """
+    top = git_lines(root, "rev-parse", "--show-toplevel")  # one line, no -z support
+    if not top or not top[0].strip():
+        return None
+    if os.path.realpath(top[0].strip()) != os.path.realpath(root):
+        return None
+    tracked = git_lines(root, "ls-files", "-z", "--", ":(top,literal)synced")
+    unignored = git_lines(root, "ls-files", "-z", "--others", "--exclude-standard",
+                          "--", ":(top,literal)synced")
+    if tracked is None or unignored is None:
+        return None
+    problems = []
+    if tracked:
+        problems.append(f"{len(tracked)} file(s) under synced/ are tracked by Git "
+                        f"(first: {tracked[0]}); synced/ is Claude Code's and is never "
+                        "committed. Fix forward: git rm -r --cached synced (RUNBOOK.md)")
+    if unignored:
+        problems.append(f"{len(unignored)} file(s) under synced/ are not ignored "
+                        f"(first: {unignored[0]}); .gitignore must keep /synced/")
+    return problems
 
 
 def classify(root):
@@ -213,7 +259,17 @@ def main(argv=None):
     for name in linked:
         print(f"  link {describe_link(root, name)}")
     print(f"\n{len(owned) - failures} of {len(owned)} owned skills comply.")
-    return 1 if failures else 0
+
+    synced = synced_problems(root)
+    print("\nsynced/ (Claude Code's, never committed):")
+    if synced is None:
+        print("  skipped: --root is not the top of a Git checkout")
+    elif synced:
+        for p in synced:
+            print(f"  FAIL {p}")
+    else:
+        print("  ok   not tracked, and every file under it is ignored")
+    return 1 if failures or synced else 0
 
 
 if __name__ == "__main__":
