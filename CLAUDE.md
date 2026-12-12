@@ -37,7 +37,8 @@ Kevin's personal collection of AI task automation skills, plus the `skills` Go C
 ├── ...                           # the rest of the owned skills — full tree in README.md
 ├── jira-create-a-jira-ticket/    # relative symlink → ../../Projects/private/vanco-skills/skills/…
 ├── youtrack-reconcile/           # relative symlink (same, AI-53)
-├── synced/                       # claude.ai skills synced in by Claude Code — tracked, not ours
+├── scripts/                      # repository tooling, not skills (AI-189 migration script and its harness)
+├── synced/                       # claude.ai skills — owned by Claude Code, never committed (AI-189)
 ├── ai-wt/                        # project worktrees, one per YouTrack issue — gitignored
 ├── gsd-*/                        # ~65 dirs — third-party get-shit-done plugin content,
 └── ...                           # gitignored, never tracked by this repo
@@ -51,9 +52,11 @@ field in its `SKILL.md` frontmatter. The `skills` CLI lists directories that con
 or a `SKILL.md` **and** are not excluded by `~/.claude/skills/.gitignore` — which is what keeps
 the `gsd-*` plugin content (and anything else not owned by this repo) out of the chooser.
 
-`synced/` is tracked but is not a skill directory and is not ours to edit: Claude Code writes the
-claude.ai account's skills into it, and each sync is committed as `chore: sync claude.ai …`. It
-holds no `SKILL.md` or `run.sh` at its own level, so the chooser does not list it.
+`synced/` is not a skill directory and is not ours to edit or commit: Claude Code writes the
+claude.ai account's skills into it on every host, and it belongs to Claude Code alone (AI-189).
+Never `git add` anything under it, `-f` included. A checkout that still tracks it is migrated
+with `scripts/migrate-synced-untrack.sh` (RUNBOOK), never with a plain `git pull`. It holds no
+`SKILL.md` or `run.sh` at its own level, so the chooser does not list it.
 
 ## The `skills` CLI
 

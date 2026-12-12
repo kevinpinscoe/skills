@@ -14,7 +14,7 @@ source_path: /home/kinscoe/.claude/skills/RUNBOOK.md
 | Field | Value |
 | --- | --- |
 | **Owner** | Kevin Inscoe |
-| **Last Updated** | 2026-10-17 |
+| **Last Updated** | 2026-12-11 |
 | **Last Tested** | 2026-08-21 |
 | **Expected Duration** | Varies by skill |
 | **Risk Level** | Low — this repo holds prompts and wrappers, not services |
@@ -193,6 +193,115 @@ then gets a relative symlink to it: add one entry to `LINKS` in `install.sh`, ru
 **If this fails:** each `FAIL` line from `validate_skills.py` names the problem to fix. A skill
 missing from the chooser has no `SKILL.md` or `run.sh`, or is matched by `.gitignore`. A
 `--check` that reports the new skill means it is missing the frontmatter flag.
+
+### Step 5 — Migrating a checkout past the `synced/` untrack (AI-189)
+
+`synced/` is written by Claude Code, not by this repository. AI-189 stops Git tracking it in two
+pull requests: PR1 ships `scripts/migrate-synced-untrack.sh`, and a later PR2 removes `synced/`
+from the index and ignores it. **An ordinary `git pull` of PR2 is unsafe on an existing
+checkout.** On a clean checkout Git deletes every file under `synced/`; on one whose
+`manifest.json` Claude Code has changed, it refuses. Every existing checkout, the FLDW included,
+therefore crosses PR2 with the script, never with `git pull`.
+
+The script is Linux only. It never moves, deletes or rewrites anything under `synced/`. It also
+never resets, stashes, cleans or force-checks-out the working tree, and never removes a Git lock
+file. `--repo` is required: there is no default checkout.
+
+**Exit codes:**
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Done (`migrate` prints `MIGRATED OK (backup and evidence: <dir>)`) |
+| `1` | Verification failed. Nothing was deleted, and the journal and evidence are kept |
+| `2` | Usage or precondition error (`ERROR: …`) |
+| `3` | Stopped for a person (`STOP (needs Kevin): …`). Nothing unsafe was done, and the message gives the state and the next command |
+| `4` | Nothing to do, for example PR2 is not published yet, or the checkout is already migrated |
+
+#### 5a. Before PR2 merges: pull PR1 and install the pull guard
+
+PR1 does not touch `synced/`, so an ordinary pull of it is safe on every checkout:
+
+```bash
+git -C ~/.claude/skills pull --ff-only
+bash ~/.claude/skills/scripts/migrate-synced-untrack.sh guard install --repo "$HOME/.claude/skills"
+bash ~/.claude/skills/scripts/migrate-synced-untrack.sh guard status --repo "$HOME/.claude/skills"   # installed
+```
+
+The guard saves `branch.main.merge` in `ai189.guard.original` and points it at a branch that does
+not exist. From then on, `git pull` and `git pull --ff-only` refuse the checkout, and `/today`
+reports it as skipped. `git fetch` still works. The guard does **not** stop an explicit
+`git pull origin main` or `git merge origin/main`, so never type either in this checkout until it
+is migrated. The guard is local Git configuration only: no hook, no remote change, and no tracked
+file.
+
+PR2 is merged only after every Linux checkout reports `installed` and the work Mac's checkout has
+been verified or protected (AI-189).
+
+#### 5b. After PR2 merges: migrate, with Claude Code stopped
+
+1. Checkpoint and exit every Claude Code session on the host. `migrate` refuses while a `claude`
+   process runs. `--allow-running-claude` exists only for testing, and may be used on a live
+   checkout only with Kevin's separate authorization.
+2. Read the plan. `inspect` changes nothing:
+
+   ```bash
+   bash ~/.claude/skills/scripts/migrate-synced-untrack.sh inspect --repo "$HOME/.claude/skills"
+   ```
+
+   `0` means ready, `3` means a person must look first, and `4` means nothing to do.
+3. Migrate:
+
+   ```bash
+   bash ~/.claude/skills/scripts/migrate-synced-untrack.sh migrate --repo "$HOME/.claude/skills"
+   ```
+
+   It takes a private, verified backup under `~/backups/skills-synced/<UTC>-<host>-<pid>/`
+   (directory `0700`, files `0600`), snapshots the working tree, and moves `main` to the untrack
+   merge in the index only. It then fast-forwards past anything merged later and verifies the
+   whole working tree against the snapshot. On success it removes the guard and restores the
+   saved upstream.
+4. Confirm: `MIGRATED OK` was printed, and `guard status` says `absent`.
+   `git config --get branch.main.merge` is `refs/heads/main` again. `git status` shows nothing
+   under `synced/`, and `git check-ignore -q synced` succeeds. Start Claude Code and check that the
+   claude.ai skills are still offered and that a sync lands in `synced/`. Run `/today` and check
+   that it pulls the repository instead of skipping it.
+
+The backup message names exactly what was verified (content, type, mode, owner, nanosecond mtime,
+symlink targets, POSIX ACLs and user xattrs). It also names anything it could not check, for
+example `xattrs NOT checked: no getfattr` on a host without the `attr` package.
+
+#### 5c. When a run did not finish
+
+| Situation | What to do |
+| --- | --- |
+| Interrupted, failed or killed (`STOP`, exit `3`) | `migrate` refuses while `.git/ai-189-migrate.journal` exists. `recover --repo "$HOME/.claude/skills"` finishes the run and verifies it. `recover --undo` returns the index to `HEAD`, limited to `synced` and `.gitignore` |
+| A Git lock file was left by a killed Git process | The script stops and names the lock. A person checks that no Git process is running, then removes the lock. The script never does |
+| Verification failed (exit `1`) | Nothing was deleted. Compare against the backup with `verify-snapshot`, fix the cause, then `recover` |
+| An ordinary pull deleted `synced/` on an unguarded checkout | `restore --backup <backup-dir> --repo "$HOME/.claude/skills"` puts back missing entries and never overwrites newer ones. Claude Code's next sync refreshes the rest |
+| The checkout has local commits that touch `synced/` | The script stops. Kevin decides; nothing is reset automatically |
+| The host is offline when PR2 merges | Nothing to hurry. The guarded checkout cannot be pulled by accident, and the script works from any number of commits behind |
+
+Re-tracking `synced/`, or reverting PR2, needs Kevin's separate approval.
+
+#### 5d. The work Mac and `mac-container`
+
+The script does not run on macOS. The Mac's checkout is first verified, read-only, to confirm
+that Claude Code's live `~/.claude/skills/synced` is a separate directory from the checkout.
+After that, the checkout takes PR2 with an ordinary pull, which removes only its redundant
+tracked copy. The live directory is snapshotted first and verified unchanged afterwards. If the
+layout check finds anything else, nothing runs on the Mac until the procedure is revised.
+`mac-container` shares the Mac's skills directory through `/mac-home` and is verified with it.
+This is tracked in YouTrack WMI-103, WMI-104 and WMI-105.
+
+#### Testing the script
+
+```bash
+bash scripts/test-migrate-synced-untrack.sh "$HOME/evidence/<ticket>/$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+The harness builds throwaway repositories under a temporary directory and sandboxes `HOME`, so it
+never touches a live checkout. It exits `0` only when every check passes. `SKIP` lines, such as
+the xattr checks on a host without `setfattr`, are reported and are not passes.
 
 ---
 
