@@ -19,6 +19,7 @@
 # 2026-11-20 (AI-146); the pattern stays as a guard. Never vendor or track it.
 gsd-*
 
-# Claude Code skill-sync state marker (last finished sync pass) - per-machine,
-# rewritten every sync, regenerated if missing. manifest.json alongside it IS tracked.
-synced/*/.last-complete-round
+# Claude-synced skills (claude.ai account) - owned by Claude Code since AI-189, which
+# rewrites them on every host's sync. Never tracked; never `git add -f` anything under it.
+# Root-anchored, so a nested foo/synced/ is not ignored.
+/synced/
