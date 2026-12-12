@@ -40,7 +40,7 @@ import subprocess
 import sys
 
 # Top-level directories that are part of the repo but are not skills.
-NON_SKILL_DIRS = {"synced", "ai-wt"}
+NON_SKILL_DIRS = {"synced", "ai-wt", "scripts"}  # scripts/: repo tooling (AI-189 decision D)
 REQUIRED_KEYS = ("name", "category", "description")
 SECTION_ORDER = ["Prerequisites", "Parameters", "Instructions", "Success Criteria", "Notes"]
 REQUIRED_SECTIONS = {"Prerequisites", "Instructions", "Success Criteria"}

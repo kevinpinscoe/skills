@@ -207,6 +207,17 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Owned skills (1)", out)
 
+    def test_scripts_directory_is_skipped(self):
+        # AI-189 decision D: repo tooling lives in scripts/, which is not a skill.
+        os.makedirs(os.path.join(self.repo.root, "scripts"))
+        with open(os.path.join(self.repo.root, "scripts", "migrate-synced-untrack.sh"), "w") as fh:
+            fh.write("#!/usr/bin/env bash\n")
+        self.repo.skill("food-make-tea")
+        code, out = self.repo.run()
+        self.assertEqual(code, 0)
+        self.assertIn("Owned skills (1)", out)
+        self.assertNotIn("scripts", out)
+
     def test_gitignored_directories_are_skipped(self):
         if shutil.which("git") is None:
             self.skipTest("git not installed")
