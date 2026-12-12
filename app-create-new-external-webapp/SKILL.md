@@ -1,19 +1,19 @@
 ---
 name: app-create-new-external-webapp
 category: app
-description: Stands up a brand-new external (public) static brochure website end-to-end on one of Kevin's Linode public web servers — validates DNS, creates the Linode domain + A record, scaffolds a Gitea repo modelled on datagiggle.com, wires Woodpecker CI to build the web-oci-builder OCI image, updates the chosen host's Ansible config, deploys, verifies, and registers the site in the service catalog and Uptime Kuma.
+description: Stands up a brand-new external (public) static brochure website end-to-end on one of Kevin's Linode public web servers — validates DNS, creates the Cloudflare zone + A record, scaffolds a Gitea repo modelled on datagiggle.com, wires Woodpecker CI to build the web-oci-builder OCI image, updates the chosen host's Ansible config, deploys, verifies, and registers the site in the service catalog and Uptime Kuma.
 disable-model-invocation: true
 ---
 
 # Create a New External Webapp
 
-> Take a new site FQDN from zero to live: confirm the DNS is free, create the Linode domain and A record on the chosen public web server, scaffold a Gitea repo like `datagiggle.com`, wire up Woodpecker CI to build the `web-oci-builder` OCI image and publish it to the Gitea registry, teach the host's `linode-*-config` Ansible about the new site, deploy it, verify it serves over HTTPS, and register it in the service catalog and Uptime Kuma.
+> Take a new site FQDN from zero to live: confirm the DNS is free, create the Cloudflare zone and an A record pointing at the chosen public web server, scaffold a Gitea repo like `datagiggle.com`, wire up Woodpecker CI to build the `web-oci-builder` OCI image and publish it to the Gitea registry, teach the host's `linode-*-config` Ansible about the new site, deploy it, verify it serves over HTTPS, and register it in the service catalog and Uptime Kuma.
 
 ## Prerequisites
 
 - `~/ai/directives/root-directive.md` readable — read it first; follow every directive it dispatches that applies to this task (notably `service-catalog.md`, `gitea.md`, `when-building-or-scaffolding-code-in-a-git-repo.md`, `opentofu-iac-standards.md`, `storing-secrets.md`, `when-working-in-a-git-tracked-repo.md`). **Note:** `portman.md` does **not** apply here — the site's container port lives on the remote Linode web server (e.g. `web1`), not on FLDW, so it is **not** reserved in FLDW's `portman` registry. Derive a free port from the target host's own `linode-<server>-config` Ansible instead (see Step 14).
 - `dig` / `host` available (DNS lookups).
-- Linode API credentials, located via the **credential map** (`~/.secrets/CREDENTIAL-MAP.md`): the DNS key `~/.secrets/certbot.ini` (`dns_linode_key`, used by the existing `scripts/*dns*.sh` helpers) and/or the account PAT `~/.secrets/kevin-linode.pat` (used by `linode-cli`). **Never read a secret value into a file or the transcript** — pass it through the CLI/API only.
+- Cloudflare API access for DNS. k-fed DNS is hosted on Cloudflare (KHC-192; Linode before), on the Free plan, DNS-only. The one permanent all-zones token is in home OpenBao at `cloudflare/api/admin-temp` (field `token`; the path name is historical), reached by an AI session only through `parzival exec --as ai cloudflare-admin-temp -- …`, which injects it (and the account id) as an env file; the token is never printed or written to disk. `~/admin/cloudflare-zones/RUNBOOK.md` is the reference for creating and verifying a zone. The old Linode DNS key (`~/.secrets/certbot.ini` `dns_linode_key`, `linode/api/dns-key`) is not used for DNS.
 - `tea` CLI authenticated with Gitea (`tea whoami`). The token comes from OpenBao at `app/gitea` via the `tea` shell-function wrapper — there is no on-disk token file (`~/.config/gitea/api` was shredded on 2026-07-12). See `~/ai/directives/gitea.md`.
 - SSH access to Gitea (`ssh -T git@git.kevininscoe.com -p 2223`) and to the chosen web server over Tailscale.
 - The sibling skill `~/.claude/skills/git-create-a-repo/SKILL.md` (used verbatim for the repo-creation step).
@@ -34,7 +34,7 @@ disable-model-invocation: true
 
 ## Instructions
 
-Follow the global directives: **ask for each required input directly and one at a time**, wait for the answer before the next question, and **confirm before every outward or hard-to-reverse action** (Linode API writes, DNS changes, repo creation, pushes, deploys). Do not infer answers to required inputs.
+Follow the global directives: **ask for each required input directly and one at a time**, wait for the answer before the next question, and **confirm before every outward or hard-to-reverse action** (Cloudflare API writes, DNS changes, repo creation, pushes, deploys). Do not infer answers to required inputs.
 
 1. **Read directives** — Read `~/ai/directives/root-directive.md` first and follow what it dispatches. This orchestration touches infra-as-code, Gitea, the service catalog, and secrets, so at minimum honor `service-catalog.md`, `gitea.md`, `when-building-or-scaffolding-code-in-a-git-repo.md`, `opentofu-iac-standards.md`, `storing-secrets.md`, and `when-working-in-a-git-tracked-repo.md`. Do **not** apply `portman.md`: FLDW's `portman` registry only tracks ports bound on FLDW, and this site's port is bound on the remote Linode web server — pick the port from that host's Ansible config (Step 14), not from `portman`.
 
@@ -55,9 +55,9 @@ Follow the global directives: **ask for each required input directly and one at 
    - its **Tailscale IP** (from `linode-<server>-config/ansible/host_vars/<server>.yml`),
    - the config repo path `~/Projects/private/linode-<server>-config`.
 
-5. **Create the Linode domain (zone) for the FQDN** — Using the Linode API and the credential located via the credential map (`~/.secrets/certbot.ini` `dns_linode_key`, as the existing DNS scripts do), check whether the domain/zone already exists in the Linode account (`GET /v4/domains`). If the apex zone for the FQDN does not exist, create it (`POST /v4/domains`, `type=master`, SOA email `kevin.inscoe@gmail.com`). If the FQDN is a subdomain of an existing managed zone (e.g. `*.kevininscoe.com`), no new zone is needed — the record goes in the parent zone. Confirm the plan with the user before any write.
+5. **Create the Cloudflare zone for the FQDN** — Under `parzival exec --as ai cloudflare-admin-temp`, check whether the apex zone already exists in the Cloudflare account (`GET /zones?name=<apex>`). If the FQDN is a subdomain of an existing zone (e.g. `*.kevininscoe.com`), no new zone is needed — the record goes in the parent zone. If the apex zone does not exist, create it as a full-setup zone (`POST /zones`, `type: full`, the account id from the profile), the way `~/admin/cloudflare-zones/cf-nomail-zones.sh create` does; it stays Pending and serves nothing until its nameservers move. Read the two assigned Cloudflare nameservers from the zone and give them to Kevin: **changing the domain's nameservers at the registrar (GoDaddy) is Kevin's step**, never the agent's. Confirm the plan with the user before any write.
 
-6. **Create the DNS A record** — In the correct Linode zone, upsert an A record for the FQDN (and a `www` A record if the site is an apex domain that should answer on `www`) pointing to the chosen server's **public IPv4** from Step 4. Prefer the repo's idempotent helper where one fits (`linode-<server>-config/scripts/update-<server>-network-dns.sh`), otherwise use the Linode API directly. The record must not be created if an equivalent one already exists (idempotent). Verify with `dig +short A "$FQDN"`.
+6. **Create the DNS A record** — In the correct Cloudflare zone, create an A record for the FQDN (and a `www` A record if the site is an apex domain that should answer on `www`) pointing to the chosen server's **public IPv4** from Step 4, with `proxied: false` (DNS-only, as every k-fed record is) and TTL 300, through the Cloudflare API under `parzival exec --as ai cloudflare-admin-temp` (`POST /zones/<zone_id>/dns_records`). `~/admin/create-kevin-dns-alias.sh` is not the tool here: it only writes `kevininscoe.com` CNAMEs and tailnet A records. The record must not be created if an equivalent one already exists (list `GET /zones/<zone_id>/dns_records?name=<fqdn>` first). Verify with `dig +short A "$FQDN"` once the zone is active (a new apex zone answers only after Kevin's nameserver change has propagated).
 
 7. **Register the site in the service catalog** — Following directive `service-catalog.md`, add a row for `$FQDN` to the appropriate HTTPS table in `~/Projects/private/fedora-dashboard/kevins-federated-unix-universe-services.md`: `Endpoint = $FQDN`, `Service Type = HTTPS`, `Host FQDN = <server>.kevininscoe.com`, `Notes = Public website`, `Purpose` per the directive. Keep the table sorted as the file requires.
 
@@ -165,12 +165,12 @@ Follow the global directives: **ask for each required input directly and one at 
     ```
     (Use the repo's actual `sync-kuma-monitors.py` path.) Confirm the new monitor shows the site as UP.
 
-19. **Report** — Summarize what was created: DNS record + Linode zone, service-catalog row, Gitea repo + clone path, published OCI image, Woodpecker pipeline status, Ansible changes + deploy result, live-site verification, and the Uptime Kuma monitor. List anything the user must still do by hand (Woodpecker UI activation/secrets, `gitme --rebuild-cache`, any config-repo push awaiting confirmation).
+19. **Report** — Summarize what was created: DNS record + Cloudflare zone (and, for a new apex zone, the nameservers Kevin must set at GoDaddy), service-catalog row, Gitea repo + clone path, published OCI image, Woodpecker pipeline status, Ansible changes + deploy result, live-site verification, and the Uptime Kuma monitor. List anything the user must still do by hand (Woodpecker UI activation/secrets, `gitme --rebuild-cache`, any config-repo push awaiting confirmation).
 
 ## Success Criteria
 
 - `dig +short A $FQDN` returns the chosen server's public IP, and `curl -I https://$FQDN` returns `HTTP/2 200` serving the brochure page.
-- The Linode zone/record for `$FQDN` exists (created idempotently, not duplicated).
+- The Cloudflare zone and DNS-only A record for `$FQDN` exist (created idempotently, not duplicated), and the zone is active on Cloudflare's nameservers.
 - A row for `$FQDN` exists in the service catalog HTTPS table with the correct `Host FQDN` and `Purpose`.
 - A public Gitea repo named `$FQDN` exists, is cloned to `~/Projects/private/$FQDN`, and is scaffolded like `datagiggle.com` (web/, `.woodpecker/pipeline.yml`, scripts, README/RUNBOOK, mise.toml).
 - `web/index.html` is a self-contained sample brochure page for `$FQDN`.
@@ -182,7 +182,7 @@ Follow the global directives: **ask for each required input directly and one at 
 ## Notes
 
 - **Stop-and-flag rule (Step 3):** if the FQDN already resolves to something not in the service catalog, halt and wait for the user — never create infra over an unknown existing destination.
-- **Secrets:** locate Linode/Gitea credentials via the credential map and `storing-secrets.md`; never write a secret value to disk or echo it. Woodpecker secrets live only in the Woodpecker UI.
+- **Secrets:** reach the Cloudflare token only through the `cloudflare-admin-temp` parzival profile, and locate Gitea credentials via the credential map and `storing-secrets.md`; never write a secret value to disk or echo it. Woodpecker secrets live only in the Woodpecker UI.
 - **Do not hardcode public IPs or ports** — derive the chosen server's public IP at runtime, and assign the container port from the **target host's own** `linode-<server>-config` Ansible (`grep -rhE '_port:\s*[0-9]+' ansible/`), picking the next free number in that host's range. Do **not** use FLDW's `portman` for this: `portman` only tracks ports bound on FLDW, and this port is bound on the remote Linode web server. On web1 today, 3013–3020 are taken (datagiggle=3018, dokoapp=3019, donetick=3020), so 3021 is next free.
 - **`web-oci-builder` is the build engine, not a per-site repo** — it is cloned by CI and by `scripts/publish.sh`; this skill does not modify it.
 - **Image naming** follows datagiggle's convention (`<site>-lighttpd2`); keep it consistent so the CI script, Ansible pull, and registry path all agree.
