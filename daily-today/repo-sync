@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""repo-sync: the read-only helper behind the daily-today skill (AI-97).
+
+Commands:
+  classify <repo> [--no-fetch] [--json]
+      Fetch, then report the repository's sync state (in-sync, behind, ahead,
+      diverged, no-upstream, detached) and every local change, grouped so the
+      skill can ask one prompt per change. A deleted tracked file and an
+      untracked file with the same content are reported together as a
+      probable tool-made rename, with a restore recommendation when the new
+      name looks machine-generated.
+  view-diff <repo> [path ...] [--incoming]
+      Write a bash script to ~/tmp that shows the diff, for Kevin to run in
+      another terminal, and print its path. --incoming shows the remote
+      changes not yet pulled instead of the local changes.
+  restore-preview <repo> path [path ...]
+      Say, in one line per path, what restoring would discard, then print the
+      exact commands that would restore it.
+
+repo-sync never changes the working tree, the index, a branch or a stash.
+The only thing it writes is a view-diff script under ~/tmp, and the only
+repository state it updates is the remote-tracking refs, through the fetch
+in classify (skipped with --no-fetch).
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+CHECKPOINT = "CHECKPOINT.md"
+
+# A name a tool made by appending a timestamp, optionally with a counter:
+# report-20261018062931.pdf, report-20261018062931-1.pdf, note-20261018.md.
+MACHINE_SUFFIX = re.compile(r"^(?P<stem>.+?)[-_ ]\d{8,14}(?:[-_ ]\d+)?$")
+
+
+class RepoSyncError(Exception):
+    pass
+
+
+def git(repo, *args, check=True, text=True):
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=text)
+    if check and proc.returncode != 0:
+        err = proc.stderr if text else proc.stderr.decode(errors="replace")
+        raise RepoSyncError(f"git {' '.join(args)} failed in {repo}: {err.strip()}")
+    return proc
+
+
+def repo_root(path):
+    path = Path(path).expanduser()
+    proc = git(path, "rev-parse", "--show-toplevel", check=False)
+    if proc.returncode != 0:
+        raise RepoSyncError(f"not a git repository: {path}")
+    return Path(proc.stdout.strip())
+
+
+def home_relative(path):
+    path = str(path)
+    home = str(Path.home())
+    if path == home:
+        return "~"
+    if path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+# --- classify ----------------------------------------------------------------
+
+def sync_state(repo):
+    branch = git(repo, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+    git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir").stdout.strip())
+    in_progress = [name for name, marker in (("rebase", "rebase-merge"), ("rebase", "rebase-apply"),
+                                             ("merge", "MERGE_HEAD"), ("cherry-pick", "CHERRY_PICK_HEAD"))
+                   if (git_dir / marker).exists()]
+    info = {"branch": branch, "upstream": "", "ahead": 0, "behind": 0,
+            "operation_in_progress": in_progress[0] if in_progress else "",
+            "push_disabled": False}
+    if not branch:
+        info["state"] = "detached"
+        return info
+    upstream = git(repo, "rev-parse", "-q", "--abbrev-ref", f"{branch}@{{upstream}}",
+                   check=False).stdout.strip()
+    push_url = git(repo, "remote", "get-url", "--push", "origin", check=False).stdout.strip()
+    info["push_disabled"] = push_url == "no_push"
+    if not upstream:
+        info["state"] = "no-upstream"
+        return info
+    info["upstream"] = upstream
+    head = git(repo, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
+    if head:
+        ahead, behind = git(repo, "rev-list", "--left-right", "--count",
+                            f"HEAD...{upstream}").stdout.split()
+        info["ahead"], info["behind"] = int(ahead), int(behind)
+    info["state"] = {(0, 0): "in-sync"}.get(
+        (info["ahead"], info["behind"]),
+        "diverged" if info["ahead"] and info["behind"] else ("ahead" if info["ahead"] else "behind"))
+    return info
+
+
+KINDS = {"M": "modified", "D": "deleted", "A": "added", "R": "renamed", "C": "copied",
+         "T": "type-changed"}
+
+
+def parse_status(repo):
+    """Return one dict per path from `git status --porcelain=v1 -z`."""
+    raw = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+    fields = raw.split("\0")
+    entries = []
+    i = 0
+    while i < len(fields):
+        item = fields[i]
+        i += 1
+        if not item:
+            continue
+        xy, path = item[:2], item[3:]
+        entry = {"path": path, "xy": xy, "staged": xy[0] not in " ?", "from": ""}
+        if xy[0] in "RC":
+            entry["from"] = fields[i]
+            i += 1
+        if xy == "??":
+            entry["kind"] = "untracked"
+        elif "U" in xy or xy in ("AA", "DD"):
+            entry["kind"] = "conflicted"
+        else:
+            code = xy[1] if xy[1] != " " else xy[0]
+            entry["kind"] = KINDS.get(code, "changed")
+        entries.append(entry)
+    return entries
+
+
+def machine_generated(original, new):
+    """True when NEW is ORIGINAL's name with a timestamp appended by a tool."""
+    o, n = Path(original), Path(new)
+    if o.suffix != n.suffix:
+        return False
+    m = MACHINE_SUFFIX.match(n.stem)
+    return bool(m) and m.group("stem") == o.stem
+
+
+def find_probable_renames(repo, entries):
+    """Pair each deleted tracked file with an untracked file of identical content."""
+    deleted = [e for e in entries if e["kind"] == "deleted"]
+    untracked = [e for e in entries if e["kind"] == "untracked"]
+    if not deleted or not untracked:
+        return []
+    by_hash = {}
+    paths = [e["path"] for e in untracked if (repo / e["path"]).is_file()]
+    if paths:
+        hashes = git(repo, "hash-object", "--", *paths).stdout.split()
+        for path, sha in zip(paths, hashes):
+            by_hash.setdefault(sha, []).append(path)
+    pairs = []
+    used = set()
+    for d in deleted:
+        sha = git(repo, "rev-parse", "-q", "--verify", f"HEAD:{d['path']}", check=False).stdout.strip()
+        candidates = [p for p in by_hash.get(sha, []) if p not in used]
+        if not sha or not candidates:
+            continue
+        # Prefer a candidate in the same directory, then the machine-named one.
+        candidates.sort(key=lambda p: (Path(p).parent != Path(d["path"]).parent,
+                                       not machine_generated(d["path"], p), p))
+        new = candidates[0]
+        used.add(new)
+        generated = machine_generated(d["path"], new)
+        pairs.append({"from": d["path"], "to": new, "machine_generated": generated,
+                      "recommendation": "restore" if generated else "review"})
+    return pairs
+
+
+def classify(repo, fetch=True):
+    repo = repo_root(repo)
+    fetch_error = ""
+    if fetch:
+        proc = git(repo, "fetch", "--prune", "--quiet", check=False)
+        if proc.returncode != 0:
+            fetch_error = proc.stderr.strip()
+    info = sync_state(repo)
+    entries = parse_status(repo)
+    checkpoint = [e["path"] for e in entries
+                  if e["kind"] == "untracked" and Path(e["path"]).name == CHECKPOINT]
+    entries = [e for e in entries if e["path"] not in checkpoint]
+    renames = find_probable_renames(repo, entries)
+    paired = {p["from"] for p in renames} | {p["to"] for p in renames}
+    changes = []
+    for pair in renames:
+        changes.append({"type": "probable-rename", "paths": [pair["from"], pair["to"]], **pair})
+    for e in entries:
+        if e["path"] in paired:
+            continue
+        change = {"type": e["kind"], "paths": [e["path"]], "staged": e["staged"]}
+        if e["from"]:
+            change["from"] = e["from"]
+        changes.append(change)
+    info.update({
+        "repo": home_relative(repo),
+        "dirty": bool(changes),
+        "changes": changes,
+        "checkpoint_files": checkpoint,
+        "stashes": len([l for l in git(repo, "stash", "list").stdout.splitlines() if l]),
+        "fetch_error": fetch_error,
+    })
+    return info
+
+
+def render(info):
+    lines = [f"repo: {info['repo']}"]
+    state = info["state"]
+    if info["upstream"]:
+        state += f" (ahead {info['ahead']}, behind {info['behind']} vs {info['upstream']})"
+    lines.append(f"branch: {info['branch'] or '(detached HEAD)'}  state: {state}"
+                 + ("  [dirty]" if info["dirty"] else ""))
+    if info["operation_in_progress"]:
+        lines.append(f"WARNING: a {info['operation_in_progress']} is in progress")
+    if info["push_disabled"]:
+        lines.append("push: disabled (no_push remote)")
+    if info["fetch_error"]:
+        lines.append(f"WARNING: fetch failed: {info['fetch_error']}")
+    for n, c in enumerate(info["changes"], 1):
+        if c["type"] == "probable-rename":
+            note = ("machine-generated name, recommend restore" if c["machine_generated"]
+                    else "review before deciding")
+            lines.append(f"  change {n}: probable rename {c['from']} -> {c['to']} "
+                         f"(identical content; {note})")
+        else:
+            staged = " (staged)" if c.get("staged") else ""
+            src = f" from {c['from']}" if c.get("from") else ""
+            lines.append(f"  change {n}: {c['type']}{staged} {c['paths'][0]}{src}")
+    if not info["changes"]:
+        lines.append("  no local changes")
+    if info["stashes"]:
+        lines.append(f"  stashes: {info['stashes']} (reported only; never created, applied or dropped)")
+    for path in info["checkpoint_files"]:
+        lines.append(f"  ignored: {path} (another agent's checkpoint; never stage it)")
+    return "\n".join(lines)
+
+
+def cmd_classify(args):
+    info = classify(args.repo, fetch=not args.no_fetch)
+    print(json.dumps(info, indent=2) if args.json else render(info))
+    return 0
+
+
+# --- view-diff ----------------------------------------------------------------
+
+def diff_script(repo, paths, incoming):
+    q = shlex.quote
+    lines = ["#!/usr/bin/env bash",
+             f"# Written by daily-today repo-sync view-diff on {datetime.datetime.now():%Y-%m-%d %H:%M}.",
+             "# Shows a diff only; it changes nothing. Run it in a separate terminal.",
+             "set -uo pipefail",
+             f"cd {q(str(repo))} || exit 1"]
+    if incoming:
+        lines += [f"echo {q('Incoming changes not yet pulled into ' + home_relative(repo))}",
+                  "git log --oneline HEAD..@{upstream}",
+                  "git diff HEAD...@{upstream}"]
+        return "\n".join(lines) + "\n"
+    tracked, untracked = [], []
+    for p in paths:
+        is_tracked = git(repo, "ls-files", "--error-unmatch", "--", p, check=False).returncode == 0
+        (tracked if is_tracked else untracked).append(p)
+    lines.append(f"echo {q('Local changes in ' + home_relative(repo))}")
+    if tracked or not paths:
+        lines.append("git diff HEAD --stat -- " + " ".join(q(p) for p in tracked))
+        lines.append("git diff HEAD -- " + " ".join(q(p) for p in tracked))
+    for p in untracked or ([] if paths else
+                           git(repo, "ls-files", "--others", "--exclude-standard").stdout.splitlines()):
+        lines.append(f"echo {q('--- untracked: ' + p)}")
+        # --no-index exits 1 when the files differ, which is the normal case here.
+        lines.append(f"git --no-pager diff --no-index -- /dev/null {q(p)} || true")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_view_diff(args):
+    repo = repo_root(args.repo)
+    tmp = Path.home() / "tmp"
+    tmp.mkdir(exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+    name = re.sub(r"[^A-Za-z0-9]+", "-", repo.name).strip("-") or "repo"
+    script = tmp / f"today-diff-{name}-{'incoming-' if args.incoming else ''}{stamp}.sh"
+    n = 1
+    while script.exists():
+        n += 1
+        script = script.with_name(script.stem.rsplit("-v", 1)[0] + f"-v{n}.sh")
+    script.write_text(diff_script(repo, args.paths, args.incoming))
+    script.chmod(0o700)
+    print(f"bash {home_relative(script)}")
+    return 0
+
+
+# --- restore-preview -----------------------------------------------------------
+
+def restore_preview(repo, paths):
+    repo = repo_root(repo)
+    entries = {e["path"]: e for e in parse_status(repo)}
+    renames = {p["to"]: p for p in find_probable_renames(repo, list(entries.values()))}
+    summary, commands = [], []
+    for p in paths:
+        e = entries.get(p)
+        if e is None:
+            summary.append(f"{p}: no local change, nothing to restore")
+            continue
+        if e["kind"] == "untracked":
+            pair = renames.get(p)
+            size = (repo / p).stat().st_size if (repo / p).is_file() else 0
+            if pair:
+                summary.append(f"{p}: removed; byte-identical to {pair['from']}, which is restored, "
+                               "so nothing is lost")
+            else:
+                summary.append(f"{p}: untracked file DELETED ({size} bytes); it is not in Git "
+                               "and cannot be recovered")
+            commands.append(f"rm -- {shlex.quote(p)}")
+            continue
+        stat = git(repo, "diff", "HEAD", "--shortstat", "--", p, check=False).stdout.strip()
+        if e["kind"] == "deleted":
+            summary.append(f"{p}: brought back from HEAD (it was deleted)")
+        else:
+            summary.append(f"{p}: {e['kind']}; restoring discards {stat or 'the change'}")
+        commands.append(f"git restore --source=HEAD --staged --worktree -- {shlex.quote(p)}")
+    return summary, commands
+
+
+def cmd_restore_preview(args):
+    summary, commands = restore_preview(args.repo, args.paths)
+    print("\n".join(summary))
+    if commands:
+        print(f"commands (run in {home_relative(repo_root(args.repo))}):")
+        print("\n".join("  " + c for c in commands))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="repo-sync", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("classify", help="sync state and local changes")
+    c.add_argument("repo")
+    c.add_argument("--no-fetch", action="store_true", help="skip git fetch")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_classify)
+    v = sub.add_parser("view-diff", help="write a ~/tmp script that shows a diff")
+    v.add_argument("repo")
+    v.add_argument("paths", nargs="*")
+    v.add_argument("--incoming", action="store_true", help="remote changes not yet pulled")
+    v.set_defaults(func=cmd_view_diff)
+    r = sub.add_parser("restore-preview", help="what a restore would discard")
+    r.add_argument("repo")
+    r.add_argument("paths", nargs="+")
+    r.set_defaults(func=cmd_restore_preview)
+    args = p.parse_args(argv)
+    try:
+        return args.func(args)
+    except RepoSyncError as e:
+        print(f"repo-sync: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

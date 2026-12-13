@@ -356,6 +356,26 @@ skills, which never fail the run. A link it reports as `does not resolve here` i
 anywhere except `~/.claude/skills` on the FLDW layout, because the committed relative links
 assume that location (see `README.md`, "Skills bridged in from `vanco-skills`").
 
+### `daily-today` helper tests (AI-97)
+
+`daily-today` syncs each repository in both directions through its read-only helper
+`daily-today/repo-sync` (`classify`, `view-diff`, `restore-preview`). The helper's behaviour is
+tested against throwaway Git fixtures from `git-fixture-harness`, which lives in
+`~/private-tools` (KTA-119):
+
+```bash
+cd ~/.claude/skills/daily-today
+python3 -m unittest discover -s tests -v
+```
+
+**Expected output:** `OK` (15 tests). Where `git-fixture-harness` is not on `PATH` the suite is
+reported as skipped, not passed. The tests build their fixtures in a temporary directory and
+point `HOME` at it, so no real repository and nothing in `~/tmp` is touched.
+
+**Not covered by the tests:** the conversation itself — that each local change gets the
+one-line prompt (`commit-and-push, restore, view diff, rebase or skip`) and that nothing
+happens without an answer. That is checked by Kevin running `/today`.
+
 ### Host-specific checks
 
 Discovery — what the chooser will list on this host:
