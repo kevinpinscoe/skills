@@ -90,7 +90,9 @@ prefix back out of the name would be ambiguous).
 │   └── run.sh
 ├── daily-today/
 │   ├── SKILL.md
-│   └── run.sh
+│   ├── repo-sync             # read-only helper: classify, view-diff, restore-preview (AI-97)
+│   ├── run.sh
+│   └── tests/                # test_repo_sync.py, built on git-fixture-harness (KTA-119)
 ├── decision-kevins-values-system-decision-matrix/
 │   ├── SKILL.md
 │   └── run.sh

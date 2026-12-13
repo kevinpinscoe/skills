@@ -31,8 +31,10 @@ disable-model-invocation: true
 
 ## Prerequisites
 
-- Git is installed
-- The user is present and ready to review diffs, approve merges, and confirm TODO actions
+- Git is installed, and `python3` (3.9 or later) for the skill's helper
+  `~/.claude/skills/daily-today/repo-sync`
+- The user is present and ready to answer one prompt per local change, approve merges, and
+  confirm TODO actions
 - The target repositories that exist locally have configured remotes
 - Network access is available for `git pull` and `git push`
 
@@ -184,8 +186,16 @@ disable-model-invocation: true
 4. **Check repo state** — for each path flagged by `check-git-repos`:
    - Confirm it is a git repo. If it is not a git repo, skip it silently.
    - Check for nested `.git/` directories below the repo root. If found, warn the user and ask which repo should receive any changes before proceeding in that path.
-   - Run `git status --short --branch` and tell the user about modified, deleted, renamed, and untracked files before taking action.
-   - Stage only files relevant to this daily sync work. Never use `git add -A`.
+   - Run `~/.claude/skills/daily-today/repo-sync classify <repo>`. It fetches (`git fetch
+     --prune`), then prints the sync state (`in-sync`, `behind`, `ahead`, `diverged`,
+     `no-upstream` or `detached`) and every local change as a numbered list, with probable
+     tool-made renames already paired up. It never changes the repository. Tell the user that
+     summary — **do not print diffs**; a diff is shown only when the user asks for one (step 6).
+   - If it reports `fetch failed`, or a rebase or merge already in progress, report the repo
+     and skip it rather than working around it.
+   - It lists an untracked `CHECKPOINT.md` as ignored and counts existing stashes; report the
+     stash count, and never create, apply, pop or drop a stash (see the Notes).
+   - Stage only the paths of the change being handled. Never use `git add -A` or `git add .`.
 
 4a. **Repos in `~/Projects/public/` — DO NOT assume they are forks.**
 
@@ -248,37 +258,73 @@ disable-model-invocation: true
     - report the repository as skipped for this reason, and carry on with other changes in it
       only if they are outside `synced/`.
 
-5. **Pull safely** — fetch and inspect upstream before merging:
-   - Run `git fetch --prune`.
-   - Determine the current branch and its upstream with `git rev-parse --abbrev-ref HEAD` and `git rev-parse --abbrev-ref --symbolic-full-name @{u}`.
-   - If there is no upstream, report that path as skipped and continue to the next repo.
-   - Show the user the local-only commits with `git log --oneline @{u}..HEAD`, if any.
-   - Show the user the remote-only commits with `git log --oneline HEAD..@{u}`, if any.
-   - If local and remote have not diverged, run `git pull --ff-only`.
-   - If a fast-forward pull is not possible, show the user the relevant differences before merging:
-     ```
-     git diff --stat HEAD...@{u}
-     git diff HEAD...@{u}
-     ```
-     Then ask whether to merge the remote changes into the local branch. Do not merge until the user confirms.
+5. **Bring remote changes down** — using the state from step 4:
+   - `no-upstream` or `detached`: report the repo as skipped for that reason and continue.
+   - `in-sync` or `ahead`: nothing to pull; go to step 6.
+   - `behind`: run `git pull --ff-only`. If Git refuses because a local change would be
+     overwritten, do **not** stash: tell the user, handle the local changes first (step 6),
+     then pull again.
+   - `diverged`: show the commits on each side (`git log --oneline @{u}..HEAD` and
+     `git log --oneline HEAD..@{u}`) and the one-line summary `git diff --stat HEAD...@{u}`.
+     Do not print the full diff. Ask: `Remote changes: merge, rebase, view diff or skip`.
+     - **view diff**: run `repo-sync view-diff <repo> --incoming`, give the user the
+       `bash ~/tmp/…` line it prints to run in another terminal, and ask again.
+     - **merge**: `git merge @{u}`; conflicts go to step 7.
+     - **rebase**: `git pull --rebase` — never with `--autostash`. It needs a clean working
+       tree, so if there are local changes, handle them first (step 6) and rebase then.
+       Conflicts go to step 7.
+     - **skip**: leave the repo as it is and report it.
 
-6. **Resolve divergence** — when the user approves a merge:
-   - Run `git merge @{u}`.
-   - If conflicts occur, show the conflicted files with `git status --short` and show conflict diffs with `git diff`.
-   - Ask the user how each conflict should be resolved before editing conflicted files.
-   - After resolving conflicts, stage only the resolved files and commit the merge with a clear message such as:
-     ```
-     Merge remote changes for daily sync
-     ```
-   - If the merge completes without conflicts and Git created the merge commit automatically, report the commit hash.
+6. **Local changes — one prompt per change.** For each change in the classify list, in order,
+   ask exactly:
 
-7. **Push when needed** — after pull or merge handling:
+   ```text
+   Local change <n> (<what it is>): commit-and-push, restore, view diff, rebase or skip
+   ```
+
+   For a **probable rename** (a deleted tracked file plus an untracked file with identical
+   content), say so in `<what it is>` and give classify's recommendation before asking —
+   restore when the new name looks machine-generated (for example
+   `report-20261018062931.pdf`), otherwise review. Never take any of these actions without the
+   user's choice, and **never offer or use `git stash`**.
+
+   - **view diff**: run `repo-sync view-diff <repo> <paths…>`. It writes a script under
+     `~/tmp` and prints `bash ~/tmp/today-diff-….sh`; give the user that line to run in another
+     terminal, away from this session, then ask the same prompt again for the same change.
+   - **restore**: run `repo-sync restore-preview <repo> <paths…>` and tell the user its
+     one-line summary of what would be discarded. If it says an untracked file would be deleted
+     and cannot be recovered, ask once more (yes/no) before doing it. Then run exactly the
+     commands it printed.
+   - **commit-and-push**: stage only that change's paths (`git add -- <paths…>`), propose a
+     commit message and let the user change it, then commit. **If the change deletes a tracked
+     file, ask the user to confirm deleting that specific path from the remote first**; without
+     that confirmation, leave it uncommitted. Push in step 6a.
+   - **rebase**: commit the change exactly as commit-and-push does, then bring the remote
+     changes in under it with `git pull --rebase` (never `--autostash`), resolving any conflict
+     here and now (step 7), then push in step 6a. If other changes are still uncommitted, Git
+     refuses to rebase; ask about those changes first and rebase once they are settled.
+   - **skip**: leave the change exactly as it is. It is listed in the final report.
+
+6a. **Push** — once every change in the repo has an answer:
    - Check whether the push remote is `no_push`: `git remote get-url --push origin 2>/dev/null`.
-   - If the push remote is `no_push`, skip the push prompt entirely — note the repo in the final report (step 12) and move on.
-   - Run `git status --short --branch`.
-   - If the local branch is ahead of upstream, ask the user whether to push.
-   - If approved, run `git push`.
-   - If the working tree has changes that should be committed, show the diffs, ask the user what should be included, stage only approved files, commit with a clear message, then ask separately before pushing.
+     If it is, skip the push, note the repo in the final report (step 12) and move on.
+   - Commits made in this run for commit-and-push or rebase are pushed with `git push`; the
+     user's choice was the approval. Local commits that already existed before this run are
+     pushed only after asking.
+   - If the push is rejected as non-fast-forward, run `git fetch`, show the incoming commits
+     and `git diff --stat HEAD...@{u}`, and ask `Remote changes: merge, rebase, view diff or
+     skip` exactly as in step 5; then push again.
+
+7. **Resolve conflicts** — for a merge or a rebase that stops on conflicts:
+   - List the conflicted files with `git status --short`. Offer `repo-sync view-diff <repo>
+     <file>` for the detail rather than printing every hunk.
+   - Ask the user how to resolve each file (keep local, keep remote, or edit it together)
+     before editing it.
+   - Stage only the resolved files. For a merge, commit with a clear message such as
+     `Merge remote changes for daily sync`; for a rebase, run `git rebase --continue`.
+   - If the user wants to back out, `git merge --abort` or `git rebase --abort` returns the
+     repo to where it was before.
+   - If a merge completes without conflicts and Git created the merge commit, report its hash.
 
 8. **Check default branch alignment** — after syncing, review branch state for every repo processed in steps 4–7:
 
@@ -300,7 +346,7 @@ disable-model-invocation: true
       git status --short
       git stash list
       ```
-      If there are staged, modified, or untracked files, or any stash entries, report the full details to the user and ask what should happen to that work (commit it, stash it, or leave it) before proceeding. Do not switch or delete branches while uncommitted work exists unless the user has given explicit instructions for how to handle it.
+      If there are staged, modified, or untracked files, or any stash entries, report it to the user and ask what should happen to that work (commit it or leave it — never stash it) before proceeding. Existing stash entries are reported only; never create, apply, pop or drop one. Do not switch or delete branches while uncommitted work exists unless the user has given explicit instructions for how to handle it.
 
    d. **Check for open pull requests** — check for PRs or unmerged commits:
       - If `gh` is available and the remote is GitHub, run: `gh pr list --head <current-branch> --json number,title,url`
@@ -345,7 +391,10 @@ disable-model-invocation: true
       ```
     - Ask separately before pushing `~/todo`.
 
-12. **Final report** — summarize:
+12. **Final report** — for each repo processed, say what came down (pulled, merged or
+    rebased commits), what went up (pushed commits), and what was left uncommitted and why
+    (skipped by the user, deletion not confirmed, rebase blocked by skipped changes, no
+    upstream, no_push). Then summarize:
     - Repos pulled cleanly
     - Repos merged after user approval
     - Repos pushed after user approval
@@ -358,7 +407,15 @@ disable-model-invocation: true
 
 - Every repo flagged by `check-git-repos` was fetched and either pulled, merged with user approval, pushed with user approval, or explicitly reported as skipped because it lacked an upstream or had an unresolved issue.
 - No missing directory produced a complaint during processing.
-- No divergent files were merged before the user saw the differences and confirmed the merge.
+- Every repo was handled in both directions in one run: remote changes brought down, then
+  each local change answered through the one-line prompt.
+- No diff was printed unless the user chose *view diff*, and each *view diff* produced a
+  `~/tmp` script for the user to run in another terminal.
+- Every probable tool-made rename was reported as one change, with its restore or review
+  recommendation, before anything was committed.
+- Nothing was committed, restored, rebased or pushed without the user's choice, no tracked file
+  was deleted from the remote without confirmation of that path, and `git stash` was never used.
+- No divergent branches were merged or rebased before the user saw the summary and chose.
 - Merge conflict resolutions were committed after approval.
 - Every repo on a non-default branch was reported with its current branch, default branch, and outstanding commit delta; uncommitted work and open PRs were surfaced before any branch action; the user chose the outcome and no branch was deleted without explicit approval.
 - `git branch -D` (force delete) was only used when the user explicitly requested it after being warned about unmerged commits.
@@ -375,6 +432,14 @@ disable-model-invocation: true
   and never gates or defers a pull, merge, commit, or push. Do not read the `CHECKPOINT.md`, and
   do not report the marker. See step 3.
 - Use absolute dates in any generated TODO or commit context when dates matter.
+- **Never stash (AI-97).** Stashes get lost. The skill never creates, applies, pops or drops a
+  stash and never uses `--autostash`; where Git needs a clean tree, the local changes are
+  answered first. Existing stash entries are only reported (`git stash list` reads them).
+- **`repo-sync` is read-only.** It never changes the working tree, index, branches or stashes;
+  `classify` only fetches, and `view-diff` only writes its script under `~/tmp`. All changes are
+  made by the skill's own Git commands after the user chooses. Its tests are
+  `daily-today/tests/test_repo_sync.py`, built on `git-fixture-harness` (KTA-119): run
+  `python3 -m unittest discover -s tests -v` from `~/.claude/skills/daily-today`.
 - Preserve secrets: never print, store, stage, or commit tokens, passwords, private keys, or sensitive host details.
 - Host mapping (`$TODO_HOST`, resolved by `hostname` per `kevins-federated-unix-universe.md` — see step 2a): `mac` is `work-macbook` (macOS), `rpi` is `RPi5 "core"` (Debian Linux), `fedora` is `FLDW` specifically (Fedora Linux on Intel — not any other Fedora/Linux host), and `mac-container` is the Docker container running Fedora Linux hosted on the macOS work machine. Four hosts, four `TODO.md` files, per `~/todo/CLAUDE.md`. Each run touches exactly one of them — the one matching this run's resolved `$TODO_HOST`, never inferred from OS family alone.
 - The `check-git-repos --ignore-prefix` flag (step 3) is gated on `$HOST_CATEGORY` (Work vs
