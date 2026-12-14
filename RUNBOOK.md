@@ -126,6 +126,11 @@ a `#` comment. The script skips it and prints it under `allowlisted:`. It also r
 allowlisted skill that still has an override, and an allowlist entry with no skill on disk. The
 file never goes in git: this repository is public (AI-108).
 
+`gather` is the one skill this repo owns that is model-invocable (AI-209). It has no
+frontmatter flag, so the script would add an override for it too: list it in
+`~/.claude/model-invocable-skills` on every host as well (`gather  # AI-209`). Its name is
+public already, so naming it here is safe.
+
 ### Step 4 — Add a new skill
 
 **Why:** every skill has the same shape, and three things break quietly when it does not: the
@@ -338,7 +343,9 @@ gitignored, and not `synced/`, `ai-wt/`, a `gsd-*` directory or a dot-directory 
 `category:` slug that prefixes it, `description:` and `disable-model-invocation: true`, an H1,
 a `>` blockquote, and Prerequisites, Instructions and Success Criteria in order (Parameters and
 Notes optional). Additional sections are allowed. A `FAIL` line names each problem, and the run
-exits 1.
+exits 1. The `EXCEPTIONS` table in `validate_skills.py` lifts named rules for named skills only,
+each with its issue, and the `ok` line says which were used: today `gather` (AI-209), which is
+model-invocable and keeps its bare name for `/gather`.
 
 The validator also checks `synced/` (AI-189). It fails when `git ls-files -- synced` is
 non-empty, when a file under the top-level `synced/` is not ignored, or when the repository's
