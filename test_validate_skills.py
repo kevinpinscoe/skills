@@ -168,6 +168,28 @@ class ValidatorTests(unittest.TestCase):
         self.repo.skill("food-make-tea", GOOD.format(name="food-make-tea", category="drink"))
         self.assertProblem("food-make-tea", "not the directory-name prefix")
 
+    def test_exceptions_lift_only_the_named_rules(self):
+        text = GOOD.format(name="gather", category="project").replace(
+            "disable-model-invocation: true\n", "")
+        self.repo.skill("gather", text)
+        with mock.patch.dict(vs.EXCEPTIONS, {"gather": {"model-invocable": "AI-209",
+                                                        "unprefixed-name": "AI-209"}}, clear=True):
+            self.assertEqual(self.repo.problems("gather"), [])
+            code, out = self.repo.run()
+        self.assertEqual(code, 0)
+        self.assertIn("ok   gather  (exceptions: model-invocable AI-209, unprefixed-name AI-209)", out)
+
+    def test_exceptions_do_not_reach_other_rules_or_skills(self):
+        text = GOOD.format(name="gather", category="project").replace(
+            "disable-model-invocation: true\n", "")
+        self.repo.skill("gather", text, run_sh=False)
+        self.repo.skill("food-make-tea", GOOD.format(name="food-make-tea", category="food").replace(
+            "disable-model-invocation: true\n", ""))
+        with mock.patch.dict(vs.EXCEPTIONS, {"gather": {"model-invocable": "AI-209"}}, clear=True):
+            self.assertProblem("gather", "missing run.sh")
+            self.assertProblem("gather", "not the directory-name prefix")
+            self.assertProblem("food-make-tea", "disable-model-invocation: true is missing")
+
     def test_missing_h1(self):
         text = GOOD.format(name="food-make-tea", category="food").replace("# A Skill\n", "")
         self.repo.skill("food-make-tea", text)

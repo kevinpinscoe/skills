@@ -16,6 +16,12 @@ gitignored, and not one of the non-skill directories below. Each one must have:
 Additional sections are allowed anywhere. Headings inside fenced code blocks
 do not count.
 
+EXCEPTIONS names the owned skills Kevin has explicitly exempted from a rule, each
+with its issue: "model-invocable" lifts the disable-model-invocation requirement
+(when-creating-a-new-skill.md step 5), and "unprefixed-name" lets a skill keep a
+bare name, such as gather for /gather, with a category that does not prefix it.
+Every other rule still applies to them, and the report says which exception was used.
+
 Symlinked skills (the vanco-skills bridges) are owned by another repository and
 are excluded from the owned-skill compliance checks: they are reported in their
 own section and never fail the run. Where a link resolves, the report still
@@ -53,6 +59,10 @@ NON_SKILL_DIRS = {"synced", "ai-wt", "scripts"}  # scripts/: repo tooling (AI-18
 REQUIRED_KEYS = ("name", "category", "description")
 SECTION_ORDER = ["Prerequisites", "Parameters", "Instructions", "Success Criteria", "Notes"]
 REQUIRED_SECTIONS = {"Prerequisites", "Instructions", "Success Criteria"}
+# Kevin's explicit exceptions, by skill: {rule: issue}. Each skill's ## Notes says why.
+EXCEPTIONS = {
+    "gather": {"model-invocable": "AI-209", "unprefixed-name": "AI-209"},
+}
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
@@ -244,7 +254,8 @@ def check_skill(root, name):
         for key in REQUIRED_KEYS:
             if not fm.get(key):
                 problems.append(f"frontmatter: missing {key}:")
-        if fm.get("disable-model-invocation") != "true":
+        exempt = EXCEPTIONS.get(name, {})
+        if fm.get("disable-model-invocation") != "true" and "model-invocable" not in exempt:
             problems.append("frontmatter: disable-model-invocation: true is missing")
         if fm.get("name") and fm["name"] != name:
             problems.append(f"frontmatter: name: {fm['name']!r} does not equal the directory name")
@@ -252,7 +263,7 @@ def check_skill(root, name):
         if cat:
             if not SLUG.match(cat):
                 problems.append(f"frontmatter: category: {cat!r} is not a lowercase hyphenated slug")
-            elif not name.startswith(cat + "-"):
+            elif not name.startswith(cat + "-") and "unprefixed-name" not in exempt:
                 problems.append(f"frontmatter: category: {cat!r} is not the directory-name prefix")
 
     lines = [l for l in outside_fences(body)]
@@ -313,7 +324,10 @@ def main(argv=None):
             for p in problems:
                 print(f"       - {p}")
         else:
-            print(f"  ok   {name}")
+            used = EXCEPTIONS.get(name, {})
+            note = ("  (exceptions: " + ", ".join(f"{r} {i}" for r, i in sorted(used.items())) + ")"
+                    if used else "")
+            print(f"  ok   {name}{note}")
     print(f"\nLinked skills ({len(linked)}), owned by another repository and not checked:")
     for name in linked:
         print(f"  link {describe_link(root, name)}")

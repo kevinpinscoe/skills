@@ -45,15 +45,16 @@ third loads the skill into the session you are in. An agent that is not Claude C
 
 ### When Claude Code loads a skill
 
-**Nothing from these skills is in Claude Code's context when a session starts.** A skill's
-`SKILL.md` is read only when the skill is invoked in one of the three ways above.
+**Nothing from these skills is in Claude Code's context when a session starts**, with one
+exception, `gather` (below). A skill's `SKILL.md` is read only when the skill is invoked in one of
+the three ways above.
 
 By default Claude Code does more than that: it puts the name and description of every skill into
 every session, so that it can decide on its own to start one. This repo turns that off. Each
 skill here sets `disable-model-invocation: true`, which removes it from that startup list and
 means Claude never starts it unprompted. Skills this repo cannot edit get the same result from a
 per-host setting. "Why skills outside `synced/` are user-invocable only" below has the detail,
-including the one exception.
+including the exceptions.
 
 ## Structure
 
@@ -105,6 +106,11 @@ prefix back out of the name would be ambiguous).
 ├── food-make-me-a-bagel/
 │   ├── SKILL.md
 │   └── run.sh
+├── gather/                   # /gather: bundle the files a session showed Kevin (AI-209; model-invocable)
+│   ├── SKILL.md
+│   ├── run.sh                # explains that it runs inside a session
+│   ├── collect.py            # reads the presented-paths hook log; runs gather --non-interactive
+│   └── test_collect.py       # its offline tests
 ├── git-clone-a-repo/
 │   ├── SKILL.md
 │   └── run.sh
@@ -282,6 +288,14 @@ by typing `/<skill-name>` or through `skills`/`run.sh`. So none of those are mod
   skips it and lists it as `allowlisted`, so `--check` still passes. The file is per-host and
   never in git, because this repository is public and a private skill's name must not be
   published (AI-108).
+
+**One skill this repo owns is model-invocable by Kevin's explicit decision: `gather`
+(AI-209)**, so saying "gather bundle" in a session starts it as well as `/gather`. Its
+`SKILL.md` has no `disable-model-invocation` line, and its name has no category prefix so the
+command is `/gather`. `validate_skills.py` names both exceptions in its `EXCEPTIONS` table and
+reports them. Because `sync-skill-overrides.sh` would otherwise give it a user-invocable-only
+override, `gather` is also listed in each host's `~/.claude/model-invocable-skills`; that is safe
+to name here, since the skill itself is public.
 
 **The claude.ai skills under `synced/` are outside this rule.** They stay model-invocable, so
 Claude can start one on its own and their descriptions are loaded into each session. Neither
