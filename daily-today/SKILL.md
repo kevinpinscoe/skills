@@ -1,13 +1,13 @@
 ---
 name: daily-today
 category: daily
-description: Syncs daily working repos, resolves user-approved divergence, then walks through the current platform TODO file.
+description: Pulls ~/todo and runs pre-sync TODO entries first, syncs daily working repos, resolves user-approved divergence, then walks through the current platform TODO file.
 disable-model-invocation: true
 ---
 
 # Today
 
-> Syncs daily working repos, resolves user-approved divergence, then walks through the current platform TODO file.
+> Pulls ~/todo and runs pre-sync TODO entries first, syncs daily working repos, resolves user-approved divergence, then walks through the current platform TODO file.
 
 ---
 
@@ -52,7 +52,7 @@ disable-model-invocation: true
    conflate them:
 
    a. **`$TODO_HOST`** (host identity — the *only* thing that decides which single `TODO.md`
-      this run touches in steps 9–11) and **`$HOST_CATEGORY`** (Work or Home — used only to
+      this run touches in steps 2b and 9–11) and **`$HOST_CATEGORY`** (Work or Home — used only to
       pick the `check-git-repos` flag in step 3): resolve both by **hostname**, never by OS
       family alone. `~/ai/directives/kevins-federated-unix-universe.md` is the canonical,
       definitive registry for this — read it (required in step 1) and match the current
@@ -78,6 +78,43 @@ disable-model-invocation: true
       not open, list, or reference any other host's `TODO.md` in the same run.
 
    If `hostname` cannot be resolved, report the command output and stop.
+
+   b. **Pull `~/todo` first, then run the pre-sync TODO entries (AI-212)** — before step 3 scans
+      or syncs any other repository:
+
+      - **Pull `~/todo` on its own, first.** Run `repo-sync classify ~/todo` and handle it exactly
+        as steps 5–7 do (`git pull --ff-only` when behind, one prompt per local change, never a
+        stash). Other hosts and agents add entries to the TODO files during the day — KSA-279's
+        landed 18 minutes before the run that missed them — so the file has to be current before
+        it is read. If `~/todo` cannot be brought up to date (fetch failed, divergence skipped),
+        tell the user the TODO file may be stale and ask whether to go on.
+      - **Read `$TODO_HOST`'s `TODO.md`** — the one file step 9 names for this host, and no other.
+      - **Find the pre-sync entries.** A pre-sync entry is one that must happen *before* a
+        repository is pulled, synced or otherwise updated: it says so ("Do this BEFORE the dotfiles
+        pull", "ORDER MATTERS", "only AFTER the check above"), or the instructions it points to say
+        so (a ticket comment saying a pull of that repository counts as an update). Name the
+        repository it gates. If it is unclear whether an entry gates a pull, ask.
+      - **Run each pre-sync entry now**, in file order, before step 3. Explain it, name the
+        repository it gates, and ask whether to perform it now. If the user says yes, perform it
+        in full exactly as step 10 performs an item — including everything the entry points to
+        (a ticket comment's procedure, a check script, posting its result). Running the entry is
+        the point of this step; deferring it to step 10 is what broke the order before. When it
+        is done, remove its line under step 10's rules.
+      - **Hold the gated repository.** Until its pre-sync entry has passed, steps 5–7 do not pull,
+        merge or rebase it, whatever `check-git-repos` reports. It stays held for the whole run if
+        the user skips the entry, if the entry fails, or if the entry's own stop condition fires
+        (KSA-279: "If the check finds this host relying on that store … DO NOT run this update").
+        Only an explicit "pull it anyway" from the user, after being told what the entry says,
+        releases it. Report every held repository in step 12 with the reason.
+      - Entries that only have to run *after* the gated pull (KSA-279's `install.sh`) are not
+        pre-sync entries; they stay for step 10, which runs after the sync.
+      - **Worked example — KSA-279 on `core`, 2026-12-15.** `~/todo/rpi/TODO.md` said to run the
+        store-dependency check from KSA-279 comment 7-24962 "BEFORE the dotfiles pull", and comment
+        7-25045 said a pull of `~/.dotfiles` main counts as the update. The run pulled `~/todo` and
+        `~/.dotfiles` in one batch and read the TODO file afterwards, so the pull removed the
+        global `credential.helper store` before the check had run. With this step, `~/todo` is
+        pulled first, the check runs and posts "Store check: core", and `~/.dotfiles` is pulled
+        only once it reports no dependency.
 
 3. **Run check-git-repos** — discover repos that need attention:
    - **On `work-macbook` (`$TODO_HOST=mac`, running locally on the Mac itself), use the locally
@@ -260,6 +297,8 @@ disable-model-invocation: true
 
 5. **Bring remote changes down** — using the state from step 4:
    - `no-upstream` or `detached`: report the repo as skipped for that reason and continue.
+   - **Held by a pre-sync TODO entry (step 2b)**: do not pull, merge or rebase it; report it as
+     held, with the entry, and go on to its local changes (step 6) only if the entry allows it.
    - `in-sync` or `ahead`: nothing to pull; go to step 6.
    - `behind`: run `git pull --ff-only`. If Git refuses because a local change would be
      overwritten, do **not** stash: tell the user, handle the local changes first (step 6),
@@ -364,7 +403,7 @@ disable-model-invocation: true
       - Run `git checkout <default>` then `git pull --ff-only`.
       - If deletion was approved, run `git branch -d <branch>` (safe delete; will refuse if unmerged). Only escalate to `git branch -D` (force delete) if the user explicitly requests it after being warned that unmerged commits will be lost.
 
-9. **Open the platform TODO file** — using `$TODO_HOST` resolved in step 2b (by hostname, not
+9. **Open the platform TODO file** — using `$TODO_HOST` resolved in step 2a (by hostname, not
    OS family), select the **one** file for this host and open only that file:
    - `mac` -> `~/todo/mac/TODO.md`
    - `fedora` -> `~/todo/FLDW/TODO.md` (FLDW only — the directory is `FLDW`, not `fedora`)
@@ -374,7 +413,9 @@ disable-model-invocation: true
    Do not open, cat, or grep any other host's `TODO.md` as part of this step — this run is
    scoped to `$TODO_HOST`'s single file for the remainder of steps 9–11.
 
-10. **Walk through TODO items** — read the selected `TODO.md` top-to-bottom. For each line:
+10. **Walk through TODO items** — read the selected `TODO.md` top-to-bottom. Entries already
+    run in step 2b were removed there; one the user skipped in step 2b is not asked about again.
+    For each line:
     - Briefly explain the task and ask the user whether it should be performed now.
     - If the user says yes, perform the task interactively, asking clarifying questions as needed.
     - If the user says no or asks to skip it, leave the line in place and move to the next item.
@@ -400,6 +441,8 @@ disable-model-invocation: true
     - Repos pushed after user approval
     - Repos with a `no_push` remote: pulled normally, push skipped automatically
     - Repos on a non-default branch: whether switched, kept, or skipped; and whether any branches were deleted
+    - Pre-sync TODO entries run in step 2b, and their results
+    - Repos held by a pre-sync TODO entry, and why (entry skipped, failed, or its stop condition fired)
     - TODO items completed and removed
     - TODO items skipped and left in place
 
@@ -419,6 +462,10 @@ disable-model-invocation: true
 - Merge conflict resolutions were committed after approval.
 - Every repo on a non-default branch was reported with its current branch, default branch, and outstanding commit delta; uncommitted work and open PRs were surfaced before any branch action; the user chose the outcome and no branch was deleted without explicit approval.
 - `git branch -D` (force delete) was only used when the user explicitly requested it after being warned about unmerged commits.
+- `~/todo` was pulled before any other repository was scanned or synced, and every pre-sync TODO
+  entry was offered and, when the user agreed, run in full before the repository it gates was
+  pulled; no gated repository was pulled before its entry passed, unless the user said to pull it
+  anyway.
 - The current platform TODO file was processed top-to-bottom with user confirmation for each task.
 - Completed TODO items were removed only from the current platform's `TODO.md`.
 
@@ -431,6 +478,11 @@ disable-model-invocation: true
 - **The `CHECKPOINT` signal from `check-git-repos` is a no-op here.** It is informational only
   and never gates or defers a pull, merge, commit, or push. Do not read the `CHECKPOINT.md`, and
   do not report the marker. See step 3.
+- **`~/todo` first, pre-sync entries before the sync (AI-212).** A TODO entry can require work
+  before a repository is pulled — KSA-279's store check had to precede any `~/.dotfiles` pull.
+  Reading the TODO file only after the sync made that impossible, so step 2b pulls `~/todo`,
+  runs those entries, and holds the repositories they gate. It is the one TODO read before the
+  sync; everything else still waits for step 10.
 - Use absolute dates in any generated TODO or commit context when dates matter.
 - **Never stash (AI-97).** Stashes get lost. The skill never creates, applies, pops or drops a
   stash and never uses `--autostash`; where Git needs a clean tree, the local changes are
