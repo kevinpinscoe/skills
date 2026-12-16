@@ -14,7 +14,7 @@ source_path: /home/kinscoe/.claude/skills/RUNBOOK.md
 | Field | Value |
 | --- | --- |
 | **Owner** | Kevin Inscoe |
-| **Last Updated** | 2026-12-11 |
+| **Last Updated** | 2026-12-16 |
 | **Last Tested** | 2026-08-21 |
 | **Expected Duration** | Varies by skill |
 | **Risk Level** | Low — this repo holds prompts and wrappers, not services |
@@ -345,7 +345,8 @@ a `>` blockquote, and Prerequisites, Instructions and Success Criteria in order 
 Notes optional). Additional sections are allowed. A `FAIL` line names each problem, and the run
 exits 1. The `EXCEPTIONS` table in `validate_skills.py` lifts named rules for named skills only,
 each with its issue, and the `ok` line says which were used: today `gather` (AI-209), which is
-model-invocable and keeps its bare name for `/gather`.
+model-invocable and keeps its bare name for `/gather`, and `review-bundle` (AI-213), which keeps
+its bare name for `/review-bundle` and is user-invocable only like every other skill.
 
 The validator also checks `synced/` (AI-189). It fails when `git ls-files -- synced` is
 non-empty, when a file under the top-level `synced/` is not ignored, or when the repository's
@@ -437,6 +438,7 @@ list the model is shown contains none of this repo's skills, while
 ## Subdirectory Runbooks
 
 - [`project-review-all-checkpoints/RUNBOOK.md`](project-review-all-checkpoints/RUNBOOK.md) — reviews every `CHECKPOINT.md` on this host; on demand, not scheduled
+- [`review-bundle/RUNBOOK.md`](review-bundle/RUNBOOK.md) — `/review-bundle`: one Markdown file of a fresh issue export plus full or incremental pull request exports for an external AI reviewer; state in `~/.local/state/ai-review-bundle/`; on demand, tests run with `python3 test_review_bundle.py`
 - [`youtrack-bundle-project-tickets-that-are-still-open/RUNBOOK.md`](youtrack-bundle-project-tickets-that-are-still-open/RUNBOOK.md) — bundles one YouTrack project's open issues (complete `yt-export` output) into `~/tmp/gather-youtrack-project-<name>.md`; on demand, read-only, tests run with `python3 test_bundle.py`
 
 **Not listed here:** the `jira-*` skills, `daily-run-through-my-os-todo`, and nine of the
