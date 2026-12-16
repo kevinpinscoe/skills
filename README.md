@@ -151,6 +151,12 @@ prefix back out of the name would be ambiguous).
 ├── raspberry-pi-5-unplanned-restart/
 │   ├── SKILL.md
 │   └── run.sh
+├── review-bundle/            # /review-bundle: issue + PR review bundle for an external AI reviewer (AI-213)
+│   ├── SKILL.md
+│   ├── RUNBOOK.md            # decision table, state registry layout, recovery
+│   ├── run.sh                # explains that it runs inside a session
+│   ├── review_bundle.py      # yt-export, prgather/prdiff per PR, gather writes the bundle
+│   └── test_review_bundle.py # its offline tests (stub tools, fixture repos)
 ├── services-check-improvmx-logs/
 │   ├── SKILL.md
 │   └── run.sh

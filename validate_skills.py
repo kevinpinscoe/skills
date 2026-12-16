@@ -62,6 +62,7 @@ REQUIRED_SECTIONS = {"Prerequisites", "Instructions", "Success Criteria"}
 # Kevin's explicit exceptions, by skill: {rule: issue}. Each skill's ## Notes says why.
 EXCEPTIONS = {
     "gather": {"model-invocable": "AI-209", "unprefixed-name": "AI-209"},
+    "review-bundle": {"unprefixed-name": "AI-213"},
 }
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
