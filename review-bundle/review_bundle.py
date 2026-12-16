@@ -48,7 +48,9 @@ a missing clone) is reported as a failure, never retried as a full export.
 
 Exit: 0 complete bundle written; 1 bundle written but INCOMPLETE (no baseline advanced);
 2 nothing written (usage, missing tool, issue export or gather failure, unreadable state);
-3 a decision is needed (pull requests listed in "decisions"), nothing written.
+3 a decision is needed, nothing written: pull requests listed in "decisions", or "confirm"
+when the session has no presented-paths log (rerun with --without-session-log only after the
+human confirms; the bundle's title and manifest then say discovery was unavailable).
 
 Stdout is one JSON object. Standard library only.
 """
@@ -165,7 +167,14 @@ class PR:
 
     @property
     def slug(self) -> str:
+        """The repository part of prgather/prdiff's own output names (repo and number only)."""
         return f"{UNSAFE.sub('-', self.repo)}-pr{self.number}"
+
+    @property
+    def stage_slug(self) -> str:
+        """This run's staging names: forge host, owner, repository and number, so two
+        repositories of the same name on different forges or owners never share a name."""
+        return f"{UNSAFE.sub('-', f'{self.host}-{self.owner}-{self.repo}')}-pr{self.number}"
 
 
 class ToolsForge:
@@ -479,8 +488,9 @@ def discover(session: str, includes, excludes):
             if isinstance(rec, dict) and rec.get("kind") == "pr" and isinstance(rec.get("value"), str):
                 values.append(rec["value"])
     else:
-        notes.append(f"the presented-paths log {tilde(log)} does not exist, so only --include "
-                     "pull requests were considered")
+        notes.append(f"PULL REQUEST DISCOVERY UNAVAILABLE: the presented-paths log {tilde(log)} "
+                     "does not exist, so the session's pull requests were not found "
+                     "automatically; only pull requests named with --include are included")
     excl = {p.ident for p in (PR.parse(u) for u in excludes) if p}
     for v in values + list(includes):
         pr = PR.parse(v)
@@ -533,7 +543,7 @@ def export_full(pr, key, stage, forge, reason):
             before = forge.pull(pr)["head"]
         except ForgeError as exc:
             raise ExportError(f"cannot read the head before exporting: {exc}")
-        dest = stage / f"20-{pr.slug}-full-{before[:12]}.md"
+        dest = stage / f"20-{pr.stage_slug}-full-{before[:12]}.md"
         start = time.time()
         proc = call([prog, "--ticket", key, pr.url])
         if proc.returncode != 0:
@@ -563,7 +573,7 @@ def export_incremental(pr, key, stage, forge, base):
             before = forge.pull(pr)["head"]
         except ForgeError as exc:
             raise ExportError(f"cannot read the head before exporting: {exc}")
-        dest = stage / f"30-{pr.slug}-{base[:12]}..{before[:12]}.diff"
+        dest = stage / f"30-{pr.stage_slug}-{base[:12]}..{before[:12]}.diff"
         start = time.time()
         proc = call([prog, "--ticket", key, "--since", base, pr.url])
         if proc.returncode != 0:
@@ -636,8 +646,12 @@ def review_type(entries, full):
 def manifest(ctx, entries, problems, complete) -> str:
     L = []
     status = "COMPLETE" if complete else "INCOMPLETE — do not treat as complete review material"
+    if ctx.get("discovery_unavailable"):
+        status += (" — WARNING: pull requests were NOT discovered automatically (no session log); "
+                   "only explicitly named pull requests are included, so others may be missing")
     L += [f"# Review bundle manifest — {ctx['key']}", "",
           f"- Status: {status}",
+          f"- Pull request discovery: {ctx['discovery']}",
           f"- Issue: {ctx['key']} — {ctx['issue_url']}",
           f"- Exported: {ctx['created']}",
           f"- Review type: {ctx['type']}",
@@ -740,6 +754,14 @@ def commit_state(key, entries, snapshot, ctx, out):
 def run(args, forge_factory) -> tuple[int, dict]:
     key, session = args.key, args.session
     prs, log_found, notes = discover(session, args.include, args.exclude)
+    if not log_found and not args.without_session_log:
+        return 3, {"issue": key, "session": session, "log_found": False, "notes": notes,
+                   "confirm": {"reason": "no_session_log", "log": tilde(hook_log(session)),
+                               "included": [p.url for p in prs]},
+                   "message": "the presented-paths log for this session does not exist, so its "
+                   "pull requests cannot be found automatically; rerun with "
+                   "--without-session-log (and --include URL for each pull request to bundle) "
+                   "only after Kevin confirms"}
     forge = forge_factory() if prs else None
     entries, decisions, excluded = classify(forge, key, prs, args.include) if prs else ([], [], [])
     result = {"issue": key, "session": session, "log_found": log_found, "excluded": excluded,
@@ -761,7 +783,11 @@ def run(args, forge_factory) -> tuple[int, dict]:
     prev = snapshot["issues"].get(f"{youtrack_host()}/{key}", {}).get("last_bundle_id")
     base_url = (os.environ.get("YOUTRACK_BASE_URL") or DEFAULT_YOUTRACK).rstrip("/")
     ctx = {"key": key, "issue_url": f"{base_url}/issue/{key}", "created": created.isoformat(
-        timespec="seconds"), "bundle_id": bundle_id, "previous": prev, "session": session}
+        timespec="seconds"), "bundle_id": bundle_id, "previous": prev, "session": session,
+        "discovery_unavailable": not log_found,
+        "discovery": ("from this session's presented-paths log" if log_found else
+                      "UNAVAILABLE — no presented-paths log for this session; Kevin confirmed "
+                      "proceeding with only the pull requests named explicitly")}
     stage_root = out_dir() / ".review-bundle"
     stage_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stage = Path(tempfile.mkdtemp(prefix=f"{bundle_id}-", dir=stage_root))
@@ -794,6 +820,8 @@ def run(args, forge_factory) -> tuple[int, dict]:
         files = [man, issue_file, *exports, summ]
         title = (f"Review bundle {key} ({bundle_id})" if complete
                  else f"INCOMPLETE review bundle {key} ({bundle_id})")
+        if not log_found:
+            title += " — PR discovery unavailable"
         out = write_bundle(stage, files, key, stamp, complete, title)
         verify_bundle(out, files, title, bundle_id)
     except Fatal as exc:
@@ -813,6 +841,7 @@ def run(args, forge_factory) -> tuple[int, dict]:
                  "output": tilde(out), "complete": complete, "state_advanced": advanced})
     shutil.rmtree(stage, ignore_errors=True)
     result.update(output=tilde(out), bundle_id=bundle_id, complete=complete,
+                  pr_discovery="session log" if log_found else "unavailable (confirmed)",
                   review_type=ctx["type"], state_advanced=advanced,
                   state_note=why if not advanced else "",
                   prs=[{"url": e["url"], "status": e.get("status"), "outcome": e.get("outcome"),
@@ -831,6 +860,9 @@ def main(argv=None, forge_factory=None) -> int:
     ap.add_argument("--full", action="store_true", help="complete exports, ignoring baselines")
     ap.add_argument("--include", action="append", default=[], metavar="URL")
     ap.add_argument("--exclude", action="append", default=[], metavar="URL")
+    ap.add_argument("--without-session-log", action="store_true",
+                    help="proceed when this session has no presented-paths log (Kevin confirmed); "
+                    "only --include pull requests are bundled, and the bundle says so")
     args = ap.parse_args(argv)
     if not SESSION_RE.fullmatch(args.session or ""):
         print(json.dumps({"error": "--session must be the session UUID"}))

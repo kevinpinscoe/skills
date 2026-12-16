@@ -198,16 +198,21 @@ class Base(unittest.TestCase):
         self.fixture.write_text(json.dumps({"prs": {}}))
         self.env = {k: os.environ.get(k) for k in ("HOME", "PATH", "RB_FIXTURE", "RB_CALLS",
                                                    "RB_YT_FAIL", "RB_GATHER_FAIL",
-                                                   "YOUTRACK_BASE_URL", "GIT_CONFIG_GLOBAL")}
+                                                   "YOUTRACK_BASE_URL", "GIT_CONFIG_GLOBAL",
+                                                   "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")}
         gitcfg = self.tmp / "gitconfig"
         gitcfg.write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n"
                           "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n")
         os.environ.update(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}",
                           RB_FIXTURE=str(self.fixture), RB_CALLS=str(self.calls),
-                          GIT_CONFIG_GLOBAL=str(gitcfg))
+                          GIT_CONFIG_GLOBAL=str(gitcfg),
+                          # fixed dates: identical content gives identical commit hashes
+                          GIT_AUTHOR_DATE="2026-01-01T00:00:00Z",
+                          GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
         for k in ("RB_YT_FAIL", "RB_GATHER_FAIL", "YOUTRACK_BASE_URL"):
             os.environ.pop(k, None)
         self.hook = None
+        self.show()  # the session has a log (no pull requests) unless a test removes it
 
     def tearDown(self):
         for k, v in self.env.items():
@@ -221,7 +226,7 @@ class Base(unittest.TestCase):
 
     def make_pr(self, url, branch=KEY, title="", **extra):
         pr = rb.PR.parse(url)
-        repo = self.tmp / "repos" / pr.repo
+        repo = self.tmp / "repos" / pr.host / pr.owner / pr.repo
         repo.mkdir(parents=True)
         sh(repo, "init", "-q")
         (repo / "README.md").write_text("base\n")
@@ -612,6 +617,56 @@ class FailuresAndState(Base):
         self.assertEqual(results, {"DEMO-1": 0, "DEMO-2": 0})
         self.assertEqual(len(self.registry()["prs"]), 2)
         self.assertEqual(len(self.registry()["issues"]), 2)
+
+
+class SessionLog(Base):
+    def drop_log(self):
+        (self.home / f".local/state/ai-presented-paths/{SESSION}.jsonl").unlink()
+
+    def test_missing_log_requires_confirmation_and_writes_nothing(self):
+        self.drop_log()
+        rc, res = self.run_rb()
+        self.assertEqual((rc, res["confirm"]["reason"]), (3, "no_session_log"))
+        self.assertEqual(list((self.home / "tmp").glob("review-*")), [])
+        self.assertEqual(self.called("yt-export"), [])
+        self.assertIsNone(self.registry())
+
+    def test_confirmed_missing_log_is_flagged_prominently(self):
+        self.drop_log()
+        self.make_pr(GITEA)
+        rc, res = self.run_rb("--without-session-log", "--include", GITEA)
+        self.assertEqual((rc, res["pr_discovery"]), (0, "unavailable (confirmed)"))
+        text = self.bundle(res)
+        self.assertTrue(text.splitlines()[0].endswith("— PR discovery unavailable"))
+        self.assertIn("WARNING: pull requests were NOT discovered automatically", text)
+        self.assertIn("Pull request discovery: UNAVAILABLE", text)
+        self.assertIn("PULL REQUEST DISCOVERY UNAVAILABLE", " ".join(res["problems"]))
+
+    def test_present_log_reports_discovery(self):
+        rc, res = self.run_rb()
+        self.assertEqual(res["pr_discovery"], "session log")
+        self.assertIn("Pull request discovery: from this session's presented-paths log",
+                      self.bundle(res))
+
+
+class StagingNames(Base):
+    def test_same_repo_name_number_and_sha_on_other_forges_and_owners(self):
+        urls = ["https://github.com/one/same/pull/5", "https://github.com/two/same/pull/5",
+                "https://git.kevininscoe.com/one/same/pulls/5"]
+        for u in urls:
+            self.make_pr(u)
+        heads = {self.pr_fix(u)["head"] for u in urls}
+        self.assertEqual(len(heads), 1)  # byte-identical commits: same hash in all three
+        self.show(*urls)
+        rc, res = self.run_rb()
+        self.assertEqual(rc, 0)
+        self.assertEqual([p["outcome"] for p in res["prs"]], ["full"] * 3)
+        sections = re.findall(r"^## .*/(20-[^/]+\.md)$", self.bundle(res), re.M)
+        self.assertEqual(len(set(sections)), 3)
+        self.assertEqual(len(self.registry()["prs"]), 3)
+        slugs = {rb.PR.parse(u).stage_slug for u in urls}
+        self.assertEqual(slugs, {"github-com-one-same-pr5", "github-com-two-same-pr5",
+                                 "git-kevininscoe-com-one-same-pr5"})
 
 
 class Output(Base):

@@ -81,13 +81,20 @@ Both read the presented-paths hook's log; neither changes the other.
 other reason (authentication, network, no local clone) is a failure, reported as such.
 
 **Which pull requests belong to the issue.** Those the session reported (the presented-paths log)
-plus any `--include`. A head branch that is the key, or `<user>/<KEY>[-suffix]`, places it (the
+plus any `--include`. **When the session has no presented-paths log, the run stops (exit 3,
+`confirm`) and writes nothing** until Kevin confirms; it then runs with `--without-session-log`,
+bundles only the pull requests he named, and says so in three places: the title ends
+`— PR discovery unavailable`, the manifest's `Status` carries a warning, and its
+`Pull request discovery` line reads `UNAVAILABLE`. A head branch that is the key, or `<user>/<KEY>[-suffix]`, places it (the
 rule `prgather` itself uses); else a title naming that key alone. A pull request naming another
 key is left out and listed under `excluded`. One naming no key, or several including this one,
 stops the run with exit 3 so the skill can ask.
 
 **Integrity checks.** Each tool's output is moved into the run's own staging directory as soon as
-the tool reports it, and must be newer than the tool's start. A `prgather` bundle is then compared
+the tool reports it, and must be newer than the tool's start. Staged names carry the forge host,
+owner, repository and number (`20-github-com-<owner>-<repo>-pr<n>-full-<head>.md`,
+`30-…-pr<n>-<base>..<head>.diff`), so same-named repositories on other forges or owners, even
+with the same pull request number and commit hash, never share a name. A `prgather` bundle is then compared
 section by section with `git show <head>:<path>` in the worktree it was built from: an
 uncommitted, stale or foreign file fails it, and every pull request file missing from it must be
 one that is not text at the head. A `prdiff` header must name the pull request's URL, the
@@ -201,6 +208,7 @@ review bundle …`), and its manifest lists every pull request with both heads a
 
 | Symptom | Likely Cause | Resolution |
 | ------- | ------------ | ---------- |
+| Exit 3 with `confirm` (`no_session_log`) | The hook is not installed, or recorded nothing for this session | Install or check the hook; or confirm and name the pull requests (`--without-session-log --include URL`) |
 | A pull request is missing | It was never reported in a reply, or the hook is not installed | Name it after the command (`/review-bundle <url>`); check the hook's `status` |
 | Exit 3 every time for one pull request | Neither its branch nor its title names one key | Answer the question; the skill reruns with `--include` or `--exclude` |
 | `failed`: "prdiff failed: … 401" | Forge credentials | Fix the route (`gh auth status`, Parzival); not a baseline problem, so no fallback |
