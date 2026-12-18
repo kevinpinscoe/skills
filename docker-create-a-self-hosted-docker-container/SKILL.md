@@ -34,7 +34,7 @@ disable-model-invocation: true
 
 3. **On the FLDW, file and start an FC issue for the container before any other work.** Run `hostname`. If it does not read `kevin`, skip this step. Otherwise, do this before the directive's Step 1 and before any directory, port, DNS, TLS, proxy, backup, or documentation change:
    - Ask the user whether a YouTrack issue already exists for this container. If they name one, use it and do not create another.
-   - Otherwise create one in project **FC** (FLDW - Containers). FC is a standing assignment for this work (`~/ai/directives/when-creating-a-youtrack-ticket.md` §1), so do not ask which project, and running this skill is the user's direction to file it. Follow that directive's §2–§6:
+   - Otherwise create one in project **FC** (FLDW - Containers). FC is a standing assignment for this work (`~/ai/directives/when-creating-a-youtrack-ticket.md` §1), so do not ask which project, and running this skill is the user's direction to file it. **If the user explicitly names a different project, use theirs:** say once that FC is the standing assignment for this work, then proceed with their choice, with no second confirmation (§1, case 2). The override covers this issue only, and FC stays the default. Follow that directive's §2–§6 (substitute the chosen project for `FC` below):
      ```bash
      ~/Projects/private/youtrack.kevininscoe.com/scripts/yt-issue/run.sh create FC \
        --summary "Create self-hosted container <service-name>" --file <description-file> \
@@ -43,7 +43,7 @@ disable-model-invocation: true
      ```
      The description names the service, `DOCS_URL`, and `https://<service-name>.kevininscoe.com`. The helper sets `Date time entered` itself.
    - Hand back the issue's full URL as bare text.
-   - Start it now with the directive's §7 start transaction: `yt-elapsed doctor` first, then `Status` to `In Progress`, `yt-elapsed start` with this session's id, the terminal tab and `Ghostty tab name`. If `doctor` refuses, stop and tell the user. Do not create the container without a started issue.
+   - Start it now with the directive's §7 start transaction: `yt-elapsed doctor` first, then `Status` to `In Progress`, `yt-elapsed start` with this session's id, the terminal tab and `Ghostty tab name`. If creating the issue or any part of the start fails (`doctor` refusing included), stop and tell the user which operation failed. Do not create the container without a started issue.
    - Do every later step under this issue. Log each commit made in any repo to it, and write the stop comment (`yt-elapsed stop`) when the work stops.
 
 4. Follow the directive's Steps 1–13 in order. Do not skip steps or deviate from any practice without flagging it to the user and getting explicit approval first.

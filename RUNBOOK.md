@@ -384,6 +384,32 @@ point `HOME` at it, so no real repository and nothing in `~/tmp` is touched.
 one-line prompt (`commit-and-push, restore, view diff, rebase or skip`) and that nothing
 happens without an answer. That is checked by Kevin running `/today`.
 
+### YouTrack issue step in install skills (AI-219)
+
+The skills that install a desktop application (`app-install-desktop-app`), install a
+command-line tool (`command-line-install-command-line-command`), or create a self-hosted
+container (`docker-create-a-self-hosted-docker-container`, `app-create-new-external-webapp`)
+create or reuse, and start, a YouTrack issue before any change. Each one points at
+`~/ai/directives/when-creating-a-youtrack-ticket.md` rather than restating it. A harness checks
+the prompt text offline, with no YouTrack call and no install:
+
+```bash
+cd ~/.claude/skills
+python3 -I scripts/test-youtrack-issue-step.py "$HOME/evidence/<ticket>/$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+**Expected output:** `59/59 checks passed`, exit `0`. It checks that the issue step comes before
+the first changing step and that every earlier step is read-only. It also checks that an
+explicit human project choice is accepted after one note, that the `FC` standing assignment is
+kept, that an existing issue is reused, that a failed create or start stops the work, and that
+closure waits for Kevin. It confirms that the projects the skills recommend exist in the guide,
+that the directives carry the AI-219 policy, that the frontmatter is valid, and that
+`sync-skill-overrides.sh --check` passes. Then it runs the same checks on broken copies in a
+temporary directory, and each must fail. Set `DIRECTIVES=<dir>` to check a directives worktree.
+
+**Not covered:** what an agent actually does when it runs the skill. That is a prompt, so it is
+judged by Kevin's review and by running the skill.
+
 ### Host-specific checks
 
 Discovery — what the chooser will list on this host:

@@ -204,7 +204,7 @@ prefix back out of the name would be ambiguous).
 ├── youtrack-report-a-problem/                          # symlink → vanco-skills
 ├── youtrack-sync-jira-ticket-status-with-youtrack/     # symlink → vanco-skills
 ├── synced/            # claude.ai skills — Claude Code's, never committed (gitignored), see below
-├── scripts/           # repo tooling, not skills: the AI-189 migration script and its harness
+├── scripts/           # repo tooling, not skills: the AI-189 migration script and its harness, the AI-219 issue-step harness
 ├── install.sh
 ├── sync-skill-overrides.sh   # per-host: keeps untracked skills out of model context
 ├── validate_skills.py    # read-only owned-skill compliance check; also fails if synced/ is tracked
