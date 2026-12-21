@@ -76,6 +76,9 @@ prefix back out of the name would be ambiguous).
 
 ```text
 ~/.claude/skills/
+├── ai-save-session-transcript/  # /ai-save-session-transcript: archive this session's transcript under its ticket (AI-225)
+│   ├── SKILL.md
+│   └── run.sh                # explains that it runs inside a session
 ├── app-create-new-external-webapp/
 │   ├── SKILL.md
 │   └── run.sh
