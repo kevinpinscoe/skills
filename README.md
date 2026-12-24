@@ -109,10 +109,10 @@ prefix back out of the name would be ambiguous).
 ├── food-make-me-a-bagel/
 │   ├── SKILL.md
 │   └── run.sh
-├── gather/                   # /gather: bundle the files a session showed Kevin (AI-209; model-invocable)
+├── gather/                   # /gather: one tar.gz of a session's files, issue export and PR diffs (AI-209, AI-229; model-invocable)
 │   ├── SKILL.md
 │   ├── run.sh                # explains that it runs inside a session
-│   ├── collect.py            # reads the presented-paths hook log; runs gather --non-interactive
+│   ├── collect.py            # reads the presented-paths hook log; runs gather and yt-export; writes the archive
 │   └── test_collect.py       # its offline tests
 ├── git-clone-a-repo/
 │   ├── SKILL.md

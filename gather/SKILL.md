@@ -1,14 +1,14 @@
 ---
 name: gather
 category: project
-description: Bundle the files this Claude Code session showed Kevin into one gather Markdown file named for the current YouTrack issue, asking whether to add evidence files (off by default) and whether to prgather or prdiff each pull request the session opened; start it on "/gather" or when Kevin says "gather bundle".
+description: Collect what this Claude Code session showed Kevin into one tar.gz named for the current YouTrack issue, holding a gather bundle of the files, a fresh yt-export of the issue and the full Git diff of each open pull request the session opened, asking whether to add evidence files (off by default) or a prgather or prdiff; start it on "/gather" or when Kevin says "gather bundle".
 ---
 
 # Gather
 
-> Bundle the files this Claude Code session showed Kevin into one `gather` Markdown file named
-> for the current YouTrack issue, with optional evidence files and optional `prgather`/`prdiff`
-> output for the session's open pull requests.
+> Collect what this Claude Code session showed Kevin into one `.tar.gz` named for the current
+> YouTrack issue: a `gather` bundle of the files, a fresh `yt-export` of the issue, and the full
+> Git diff of each open pull request, with optional evidence files and `prgather`/`prdiff` output.
 
 ## Prerequisites
 
@@ -16,9 +16,9 @@ description: Bundle the files this Claude Code session showed Kevin into one gat
   AI-209): it logs every file path and pull request URL each reply reports, which is the only
   record of what this session showed Kevin. Check with
   `python3 -I ~/ai/hooks/presented-paths/install.py status`.
-- `gather` 1.2.0 or later on `PATH` (`--non-interactive`); `prgather` and `prdiff` for pull
-  requests (all three in `~/private-tools`).
-- `tea` (Gitea) and `gh` (GitHub) authenticated, to read whether each pull request is still open.
+- `gather` 1.2.0 or later on `PATH` (`--non-interactive`); `yt-export` for the issue;
+  `prgather` and `prdiff` for pull requests (all in `~/private-tools`).
+- `tea` (Gitea) and `gh` (GitHub) authenticated, to read each pull request's state and diff.
 - This runs **inside** the Claude Code session whose files it bundles. Its `run.sh` only
   explains that: started from the `skills` chooser there is no session to bundle.
 
@@ -26,9 +26,9 @@ description: Bundle the files this Claude Code session showed Kevin into one gat
 
 | Name      | Description                                                        | Default                                              |
 | --------- | ------------------------------------------------------------------ | ---------------------------------------------------- |
-| `KEY`     | YouTrack issue key used in the bundle's name and title             | The issue this session is working now; else ask      |
+| `KEY`     | YouTrack issue key to export, and to name the archive after       | The issue this session is working now; else ask      |
 | Evidence  | Whether to add this session's evidence files                       | **No**: never collected unless Kevin says yes        |
-| Each PR   | `prgather`, `prdiff` or skip, for each open PR the session opened  | Asked in the menu; nothing assumed                   |
+| Each PR   | `prgather`, `prdiff` or nothing more, on top of the full Git diff  | Asked in the menu; the full Git diff is always made  |
 
 ## Instructions
 
@@ -50,8 +50,8 @@ description: Bundle the files this Claude Code session showed Kevin into one gat
    It prints JSON: `files` (to bundle), `evidence` (files under `~/evidence/`), `dropped`
    (with reasons), `prs` and `log_found`. If `log_found` is false, tell Kevin the
    presented-paths hook has recorded nothing for this session (not installed, switched off, or
-   installed after the session's last reply), name the runbook
-   `~/ai/hooks/presented-paths/RUNBOOK.md`, and stop.
+   installed after the session's last reply), so no files or pull requests are known, name the
+   runbook `~/ai/hooks/presented-paths/RUNBOOK.md`, and **carry on**: the issue is still exported.
 
 4. **Which pull requests are still open.** For each URL in `prs`:
    - GitHub (`https://github.com/.../pull/<n>`): `gh pr view <url> --json state -q .state` —
@@ -59,50 +59,75 @@ description: Bundle the files this Claude Code session showed Kevin into one gat
    - Gitea (`https://git.kevininscoe.com/<owner>/<repo>/pulls/<n>`):
      `tea api repos/<owner>/<repo>/pulls/<n>` — open when `"state"` is `"open"`.
 
-   Merged and closed ones are not offered. A pull request whose state cannot be read is not
-   offered either; name it in the report.
+   Merged and closed ones are left out. So is a pull request whose state cannot be read; name it
+   in the report.
 
 5. **Ask, in one Claude Code menu** (`AskUserQuestion`, at most 4 questions per call). Skip any
-   question that has nothing to ask about, and skip the call when none remain:
+   question that has nothing to ask about, and skip the call when none remain. **The issue export
+   and each open pull request's Git diff are not questions**: they are always made.
    - **Evidence**, only when `evidence` is not empty. Header `Evidence`. Question: "Include the
      N evidence files this session produced (under ~/evidence/) in the gather bundle?" Options:
      `No (Recommended)` — "Leave evidence out; the default" — and `Yes` — "Add them after the
      session's other files". Never include evidence without a `Yes`.
-   - **One question per open pull request**, header `PR <n>`, naming the full URL. Options:
-     `prgather` — "every file in the pull request, as a fresh bundle"; `prdiff` — "only what
-     its latest commit changed, as a diff"; `Skip` — "neither". With more than 3 open pull
-     requests (or more than 4 with no evidence question), ask the rest in a second call.
+   - **One question per open pull request**, header `PR <n>`. Question: "The full Git diff of
+     <full URL> is always included. What else should be added for it?" Options: `prgather` —
+     "every changed file in full"; `prdiff` — "a second diff, of its latest commit only";
+     `Nothing more` — "only the full Git diff". With more than 3 open pull requests (or more
+     than 4 with no evidence question), ask the rest in a second call.
 
-6. **Bundle.** Run, adding `--evidence` only if Kevin answered Yes:
+6. **Bundle the files and export the issue.** Run, adding `--evidence` only if Kevin answered Yes:
 
    ```bash
    python3 -I ~/.claude/skills/gather/collect.py bundle --session <SESSION_ID> --key <KEY>
    ```
 
-   It writes `~/tmp/gather-<KEY>-session-<YYYY-MM-DD-HH-MM>.md` (titled `<KEY> session bundle`)
-   through `gather --non-interactive`, and prints the JSON again with `output` and `bundled`.
-   Exit 1 with `nothing to bundle` means no presented file qualified: say so and continue with
-   the pull requests. Any other failure: show gather's message and stop.
+   It creates the staging directory `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>/`, puts the session
+   bundle and a fresh `yt-export` of the issue in it, and prints JSON with `stage`, `bundled`,
+   `outputs` and `problems`. **Read `problems`**: it exits 0 when only one of the two could be
+   made. Report each problem with its reason and carry on. Never try another credential or route
+   for a failed export, and never use an older `~/tmp/<KEY>.md` in its place. On any other exit
+   status, show the message and stop.
 
-7. **Pull requests.** For each answer: `prgather <url>` or `prdiff <url>`. Each prints
-   `prgather: wrote <path> …` or `prdiff: wrote <path> …` on stderr; take the path from that
-   line. A failure is reported with its message; carry on with the others.
+7. **Pull requests.** For **every** open one, write its full Git diff into the staging directory:
+   - GitHub: `gh pr diff <url> > <stage>/<owner>-<repo>-pr<n>-full.diff`
+   - Gitea: `tea api repos/<owner>/<repo>/pulls/<n>.diff > <stage>/<owner>-<repo>-pr<n>-full.diff`
 
-8. **Report.** Verify every file written with `test -e` in this same turn, then list, as `~/`
-   paths (never `/home/<user>/…`):
-   - the session bundle, and how many files it holds (and whether evidence was added);
-   - each `prgather` / `prdiff` output, with its pull request URL;
-   - the files left out, each with its reason from `dropped`, and pull requests not offered.
+   Keep the `-full.diff` ending: step 8 checks those files, because `tea api` exits 0 with an
+   error message as its output. If a command fails, delete its file and report the message.
+
+   Then, for each `prgather` or `prdiff` answer, run `prgather <url>` or `prdiff <url>`. Each
+   prints `prgather: wrote <path> …` or `prdiff: wrote <path> …` on stderr; keep that path for
+   step 8. A failure is reported with its message; carry on with the others.
+
+8. **Archive.** Run, with one `--add` for each path from step 7:
+
+   ```bash
+   python3 -I ~/.claude/skills/gather/collect.py archive --stage <STAGE> --add <PATH>
+   ```
+
+   It writes `<STAGE>.tar.gz`, checks it against the collected files, then removes the staging
+   directory and prints JSON with `archive`, `members` and `problems` (such as a `-full.diff`
+   that was not a Git diff). Exit 1 means no archive was made: show the message, which names the
+   directory where the files were kept, or says there was nothing to archive.
+
+9. **Report.** Verify the archive with `test -e` in this same turn, then give, as `~/` paths
+   (never `/home/<user>/…`):
+   - the archive, its members, and how many files the session bundle holds (and whether evidence
+     was added);
+   - each pull request's full URL and what was included for it;
+   - everything missing, each with its reason: `problems` from steps 6 and 8, failed commands,
+     and plainly **the issue export or a pull request's Git diff if either could not be made**;
+   - the files left out, each with its reason from `dropped`, and pull requests left out.
 
 ## Success Criteria
 
-- `collect.py bundle` exited 0 and `~/tmp/gather-<KEY>-session-<YYYY-MM-DD-HH-MM>.md` exists, or
-  Kevin was told plainly that there was nothing to bundle.
+- `collect.py archive` exited 0 and the one `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>.tar.gz` it
+  named exists; no other file from this run is left in `~/tmp`.
+- The archive holds a fresh export of the issue and a full Git diff of every open pull request
+  this session opened, or the report says which is missing and why.
 - Evidence was included only after an explicit `Yes`.
-- Every open pull request this session opened was offered `prgather`, `prdiff` or skip, and each
-  chosen command reported `wrote <path>`.
-- The report lists every file written as a verified `~/` path, and every file left out with its
-  reason.
+- No Claude Code transcript or tool result was opened or bundled.
+- The report lists the archive's members, and every file left out with its reason.
 
 ## Notes
 
@@ -113,8 +138,14 @@ description: Bundle the files this Claude Code session showed Kevin into one gat
   the directory, so the usual prefix would have changed the command.
 - **What counts as presented** is what the hook logged: a path that existed as a file when a
   reply ended. Directories are not bundled, except that a shown directory under `~/evidence/`
-  contributes its files to the evidence list. Earlier `~/tmp/gather-*` bundles are never
+  contributes its files to the evidence list. Earlier `~/tmp/gather-*` output is never
   re-bundled.
+- **Transcripts are always left out** (AI-229): `*.jsonl` files and `tool-results/` directories
+  under `~/.claude/projects/`, of any session, which agents are denied reading. `collect.py`
+  decides that from the path and never opens them. Never bundle one by hand either.
+- **The full Git diff is not `prdiff`'s**: `prdiff` covers only the latest commit by default. The
+  forge's own diff covers everything the pull request changes against its merge base (AI-229).
 - **A session started before the hook was installed** has a log only from the installation on.
-- Tests: `python3 -I ~/.claude/skills/gather/test_collect.py` (scratch HOME, `gather` stubbed).
+- Tests: `python3 -I ~/.claude/skills/gather/test_collect.py` (scratch HOME,
+  `gather` and `yt-export` stubbed).
 - Related: `gather`, `prgather` and `prdiff` in `~/private-tools/RUNBOOK.md`.
