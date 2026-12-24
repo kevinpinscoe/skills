@@ -36,6 +36,9 @@ so on is added when the name is taken), with one top-level directory holding:
   <KEY>-session-bundle.md                        gather over the files (evidence with --evidence)
   <host>+<owner>+<repo>+pr<n>-full.diff          the forge's full diff of each eligible PR
   <host>+<owner>+<repo>+pr<n>-prgather.md, ...-prdiff.diff    those asked for, open PRs only
+A full diff counts as collected only when git reads it as a whole patch and its files, additions
+and deletions are the numbers the forge gives. gather, prgather and prdiff each write into a new
+private directory, so no file already in ~/tmp is replaced or mistaken for their output.
 Everything is collected in a staging directory of the same name, which is removed only after the
 archive has been read back and compared. It prints JSON with "status":
   COMPLETE    exit 0  every required artifact is present and verified, and nothing is uncertain
@@ -48,6 +51,7 @@ credentials), `gh pr diff`, and the Gitea command prr itself uses.
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -70,6 +74,9 @@ REPO_RE = re.compile(rf"(?:https://)?([A-Za-z0-9.-]+(?::\d+)?)/({NAME})/({NAME})
 PR_RE = re.compile(rf"https://([A-Za-z0-9.-]+(?::\d+)?)/({NAME})/({NAME})/pulls?/(\d+)(?:[/?#]\S*)?")
 PR_IN_TEXT = re.compile(rf"https://[A-Za-z0-9.-]+(?::\d+)?/{NAME}/{NAME}/pulls?/\d+")
 GITHUB = "github.com"
+# The blob of an empty file, in a SHA-1 and in a SHA-256 repository.
+EMPTY_BLOBS = (b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+               b"473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 COMPLETE, INCOMPLETE, FAILED = "COMPLETE", "INCOMPLETE", "FAILED"
 EXIT = {COMPLETE: 0, INCOMPLETE: 3, FAILED: 1}
 
@@ -197,10 +204,10 @@ def collect(session):
 # --- running tools ---------------------------------------------------------------------------
 
 
-def run_tool(cmd):
+def run_tool(cmd, env=None):
     """(stdout, stderr, "") on success, or (None, None, why it failed)."""
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
     except OSError as exc:
         return None, None, f"{cmd[0]}: {exc}"
     if proc.returncode != 0:
@@ -399,7 +406,7 @@ def discover(result, keys, repos, created, mentioned, context, issue_text, forge
             d = forge.pull(pr)
             pr.update(state=d["state"], merged=d["merged"], draft=d.get("draft") is True,
                       merged_at=d.get("merged_at"), created_at=d.get("created_at"),
-                      changed_files=d.get("changed_files"))
+                      **{k: d.get(k) for k in ("changed_files", "additions", "deletions")})
             shown = "merged" if d["merged"] else (
                 "closed, not merged" if d["state"] == "closed" else "draft" if pr["draft"] else "open")
         except ForgeError as exc:
@@ -480,17 +487,40 @@ def issue_export(key):
     return out.encode()
 
 
+@contextlib.contextmanager
+def private_out():
+    """A new, empty directory for one tool's output, so it can neither replace nor pass off a file.
+
+    It is <new directory>/tmp, because gather writes to $HOME/tmp; both go when the tool is done.
+    """
+    with tempfile.TemporaryDirectory(prefix=".gather-", dir=tmp_dir()) as home:
+        out = os.path.join(home, "tmp")
+        os.mkdir(out, 0o700)
+        yield out
+
+
+def take(out_dir):
+    """The bytes of the one file a tool left in its private output directory."""
+    names = os.listdir(out_dir)
+    path = os.path.join(out_dir, names[0]) if len(names) == 1 else ""
+    if not path or os.path.islink(path) or not os.path.isfile(path):
+        raise ForgeError(f"the tool did not write exactly one new file (it left {len(names)})")
+    data = Path(path).read_bytes()
+    if not data:
+        raise ForgeError("the tool wrote an empty file")
+    return data
+
+
 def session_bundle(stage, key, chosen):
-    # gather writes only into ~/tmp, so it writes under this run's own unique name.
-    name = os.path.basename(stage) + "-session.md"
-    cmd = ["gather", "--non-interactive", "--dir", "/", "--output", name,
+    cmd = ["gather", "--non-interactive", "--dir", "/", "--output", f"{key}-session-bundle.md",
            "--title", f"{key} session bundle"]
     for f in chosen:
         cmd += ["--file", f]
-    out, _, why = run_tool(cmd)
-    if out is None:
-        raise ForgeError(why)
-    data = take(os.path.join(tmp_dir(), name), keep=False)
+    with private_out() as out_dir:
+        out, _, why = run_tool(cmd, dict(os.environ, HOME=os.path.dirname(out_dir)))
+        if out is None:
+            raise ForgeError(why)
+        data = take(out_dir)
     lines = set(data.decode("utf-8", "replace").splitlines())
     lost = [f for f in chosen if f"## {f}" not in lines]
     if lost:
@@ -498,45 +528,108 @@ def session_bundle(stage, key, chosen):
     return data
 
 
-def take(path, keep):
-    """The bytes of a tool's output file in ~/tmp, which is then removed unless keep."""
-    if os.path.islink(path) or not os.path.isfile(path):
-        raise ForgeError(f"{path} was not written")
-    data = Path(path).read_bytes()
-    if not keep:
-        os.unlink(path)
-    return data
+def cut_short(section):
+    """What is missing from one file's part of a diff that git apply does not notice, or None."""
+    head = re.split(rb"^(?:@@ |GIT binary patch$|Binary files )", section, maxsplit=1, flags=re.M)
+    body, head = len(head) > 1, head[0]
+
+    def has(start):
+        return re.search(rb"^" + start, head, re.M)
+    if has(rb"old mode ") and not has(rb"new mode "):
+        return "its new mode"
+    index = re.search(rb"^index ([0-9a-f]+)\.\.([0-9a-f]+)", head, re.M)
+    similar = re.search(rb"^similarity index (\d+)%", head, re.M)
+    if not index:
+        if has(rb"(?:new|deleted) file mode ") or (similar and similar[1] != b"100"):
+            return "its index line"
+    elif not body and index[1] != index[2]:
+        # Only adding or deleting an empty file changes the blob and has no body.
+        zero = [i for i in index.groups() if not i.strip(b"0")]
+        empty = [i for i in index.groups() if any(e.startswith(i) for e in EMPTY_BLOBS)]
+        if not (zero and empty):
+            return "its content"
+    if re.search(rb"^GIT binary patch$", section, re.M) and len(
+            re.findall(rb"^(?:literal|delta) \d+$", section, re.M)) != 2:
+        return "part of its binary patch"
+    return None
+
+
+def check_diff(data, pr):
+    """Raise ForgeError unless data is a whole patch that agrees with the forge's own counts."""
+    want = [pr.get(k) for k in ("changed_files", "additions", "deletions")]
+    if any(isinstance(n, bool) or not isinstance(n, int) for n in want):
+        raise ForgeError("the diff cannot be verified: the forge did not count its files, additions "
+                         "and deletions")
+    if not data and want == [0, 0, 0]:
+        return  # the pull request changes nothing
+    if data and not data.startswith(b"diff --git "):
+        raise ForgeError("not a Git diff: " + " ".join(data[:200].decode("utf-8", "replace").split()))
+    if not data.endswith(b"\n"):
+        raise ForgeError("the diff is empty" if not data else "the diff is cut off in its last line")
+    # --numstat reads the whole patch and changes nothing. No repository or configuration is used.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, LC_ALL="C")
+    try:
+        proc = subprocess.run(["git", "apply", "--numstat", "-z"], input=data, capture_output=True,
+                              cwd="/", env=env, timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ForgeError(f"the diff cannot be verified: git apply: {type(exc).__name__}") from None
+    if proc.returncode != 0:
+        why = " ".join(proc.stderr[:200].decode("utf-8", "replace").split())
+        raise ForgeError(f"the diff is not a whole patch: {why or 'git apply refused it'}")
+    counts = [rec.split(b"\t", 2) for rec in proc.stdout.split(b"\0") if rec]
+    # git gives "-" for a binary file, which the forges count as no lines.
+    got = [len(counts)] + [sum(int(c[i]) for c in counts if c[i] != b"-") for i in (0, 1)]
+    sections = re.split(rb"^(?=diff --git )", data, flags=re.M)[1:]
+    for what, n, m in zip(("files", "additions", "deletions"), got, want):
+        if n != m:
+            raise ForgeError(f"the diff has {n} {what} and the pull request has {m}")
+    if len(sections) != got[0]:
+        raise ForgeError(f"the diff names {len(sections)} files and git reads {got[0]}")
+    for section in sections:
+        lost = cut_short(section)
+        if lost:
+            name = section.split(b"\n", 1)[0].decode("utf-8", "replace")
+            raise ForgeError(f"the diff is cut off: \"{name}\" lacks {lost}")
 
 
 def full_diff(forge, pr):
     data = forge.diff(pr)
-    want, got = pr.get("changed_files"), len(re.findall(rb"^diff --git ", data, re.M))
-    if data and not data.startswith(b"diff --git "):
-        raise ForgeError("not a Git diff: " + " ".join(data[:200].decode("utf-8", "replace").split()))
-    if isinstance(want, bool) or not isinstance(want, int):
-        raise ForgeError("the forge gave no count of changed files to check the diff against")
-    if got != want:
-        raise ForgeError(f"the diff has {got} files and the pull request changes {want}")
+    check_diff(data, pr)
     return data
+
+
+# prgather and prdiff have no output option: they write to their OUT_DIR, ~/tmp, under a name that
+# repeats within a minute, and replace what is there. This runs one with OUT_DIR set elsewhere.
+RUN_IN = """
+import importlib.machinery, importlib.util, os, sys
+path, out = sys.argv[1:3]
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("gather_tool", path)
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("gather_tool", loader))
+sys.modules["gather_tool"] = tool
+loader.exec_module(tool)
+if getattr(tool, "OUT_DIR", None) != os.path.join(os.path.expanduser("~"), "tmp"):
+    sys.exit("its output directory cannot be set, so it was not run")
+tool.OUT_DIR = out
+sys.argv = [path] + sys.argv[3:]
+sys.exit(tool.main())
+"""
 
 
 def extra(tool, pr):
     """The output of prgather or prdiff for one open pull request."""
     if not pr or not pr["eligible"] or pr["state"] != "open":
         raise ForgeError("only for an open pull request this run includes")
-    before = set(os.listdir(tmp_dir()))
-    _, err, why = run_tool([tool, "--no-input", pr["url"]])
-    if err is None:
-        raise ForgeError(why)
-    m = re.search(rf"^{tool}: wrote (.+) \(", err, re.M)
-    path = os.path.normpath(m[1]) if m else ""
-    name = os.path.basename(path)
-    if os.path.dirname(path) != tmp_dir() or not name.startswith("gather-"):
-        raise ForgeError(f"{tool} did not say which file in ~/tmp it wrote")
-    data = take(path, keep=name in before)
-    if not data:
-        raise ForgeError(f"{tool} wrote an empty file")
-    return data
+    path = shutil.which(tool)
+    if not path:
+        raise ForgeError(f"{tool} is not on PATH")
+    with private_out() as out_dir:
+        out, _, why = run_tool([sys.executable, "-I", "-c", RUN_IN, os.path.realpath(path), out_dir,
+                                "--no-input", pr["url"]])
+        if out is None:
+            raise ForgeError(f"{tool}: {why}")
+        return take(out_dir)
 
 
 def file_name(pr, suffix):

@@ -150,8 +150,12 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   decides that from the path and never opens them. Never bundle one by hand either. This rule, the
   evidence rule and the earlier-output rule all look at what a symbolic link resolves to as well.
 - **The full Git diff is not `prdiff`'s**: `prdiff` covers only the latest commit by default. The
-  forge's own diff covers everything the pull request changes against its merge base, and its files
-  are counted against the number the forge reports (AI-229).
+  forge's own diff covers everything the pull request changes against its merge base. It counts as
+  collected only when `git apply --numstat` reads it as a whole patch, and its files, additions and
+  deletions match the forge's numbers. A diff that fails, or cannot be checked, is left out and the
+  run is `INCOMPLETE` (AI-229).
+- **Files already in `~/tmp` are never touched**: `gather`, `prgather` and `prdiff` each write into
+  a new private directory that is removed afterwards.
 - **What discovery cannot see**: a pull request in a repository not given with `--repo`, unless it is
   on Gitea with an issue key in its title. In a listed repository only the newest are looked at (100
   on GitHub, 50 on Gitea), matched on the issue keys. That is why step 4 starts from what you know.

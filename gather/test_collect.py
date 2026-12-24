@@ -219,15 +219,44 @@ class FakePrr:
 
 
 def diff_of(n):
-    return b"".join(b"diff --git a/%d b/%d\n+caf\xe9\n+diff --git x\n" % (i, i) for i in range(n))
+    """A whole patch of n files, each with 2 additions and 1 deletion."""
+    return b"".join(b"diff --git a/%d b/%d\nindex 1111111..2222222 100644\n--- a/%d\n+++ b/%d\n"
+                    b"@@ -1 +1,2 @@\n-old\n+caf\xe9\n+diff --git x\n" % (i, i, i, i) for i in range(n))
+
+
+# Stands in for prgather and prdiff: like them it writes OUT_DIR/<name> over whatever is there.
+FAKE_TOOL = """#!/usr/bin/env python3
+import os, sys
+OUT_DIR = os.path.join(os.path.expanduser("~"), "tmp")
+NAME, MODE = {name!r}, {mode!r}
+def main():
+    assert sys.argv[1] == "--no-input" and sys.argv[2].startswith("https://")
+    if MODE != "silent":
+        with open(os.path.join(OUT_DIR, NAME), "w") as fh:
+            fh.write("" if MODE == "empty" else "fresh " + NAME)
+    print("tool: wrote " + os.path.join(os.path.expanduser("~"), "tmp", NAME) + " (1 file)", file=sys.stderr)
+    return 0
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+EXTRAS = {"prgather": "gather-AI-229-r-pr1-x.md", "prdiff": "gather-AI-229-r-pr1-x.diff"}
+REAL_RUN = collect.subprocess.run
 
 
 class RunBase(Base):
     def setUp(self):
         super().setUp()
         self.calls, self.broken, self.diffs = [], {}, {}
+        self.gather_writes = True
         self.export_text = "# AI-229 \u2014 title\n"
         self.prr = FakePrr()
+        self.bin = Path(self.home, "bin")
+        self.bin.mkdir()
+        for tool in EXTRAS:
+            self.tool(tool)
+        path = mock.patch.dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        path.start()
+        self.addCleanup(path.stop)
         self.log()  # an empty log: the hook ran, and nothing has been presented yet
         clock = collect.time.strptime(NOW, "%Y-%m-%d %H:%M")
         for p in (mock.patch.object(collect.subprocess, "run", side_effect=self.fake_run),
@@ -236,7 +265,14 @@ class RunBase(Base):
             p.start()
             self.addCleanup(p.stop)
 
+    def tool(self, name, mode="", text=FAKE_TOOL):
+        path = self.bin / name
+        path.write_text(text.format(name=EXTRAS[name], mode=mode))
+        path.chmod(0o755)
+
     def fake_run(self, cmd, **kwargs):
+        if cmd[0] in ("git", sys.executable):  # the real git, and the real launcher over FAKE_TOOL
+            return REAL_RUN(cmd, **kwargs)
         self.calls.append(cmd)
         tool = cmd[0]
         if tool in self.broken:
@@ -245,12 +281,10 @@ class RunBase(Base):
         if tool == "gather":
             files = [cmd[i + 1] for i, x in enumerate(cmd) if x == "--file"]
             body = "# bundle\n" + "".join(f"\n## {f}\n" for f in files)
-            self.file("tmp/" + cmd[cmd.index("--output") + 1], body.encode())
+            if self.gather_writes:  # over whatever is there, which the real one refuses to do
+                Path(kwargs["env"]["HOME"], "tmp", cmd[cmd.index("--output") + 1]).write_text(body)
         elif tool == "yt-export":
             out = self.export_text
-        elif tool in ("prgather", "prdiff"):
-            path = self.file(f"tmp/gather-AI-229-r-pr1-x.{'md' if tool == 'prgather' else 'diff'}", tool.encode())
-            err = f"{tool}: wrote {path} (1 file)\n"
         elif tool == "gh":
             out = self.diffs.get(cmd[3])
         elif tool == "parzival":
@@ -262,14 +296,15 @@ class RunBase(Base):
         """Put one pull request on its forge, in the shape that forge answers with."""
         p = collect.parse_pr(url)
         d = {"number": p["number"], "state": state, "merged": merged, "draft": False, "changed_files": files,
+             "additions": 2 * files, "deletions": files,
              "merged_at": "2026-12-24T00:00:00Z" if merged else None, "html_url": url, "title": title,
              "created_at": "2026-12-24T00:00:00Z", "head": {"ref": ref, "label": ref}, **more}
         base = f"/repos/{p['owner']}/{p['repo']}/pulls"
         self.prr.answers[p["host"], f"{base}/{p['number']}"] = d
         self.prr.answers.setdefault((p["host"], base), [])
-        if listed:  # GitHub's list has no "merged", and neither list has changed_files
+        if listed:  # GitHub's list has no "merged", and neither list has the counts
             self.prr.answers[p["host"], base].append(
-                {k: v for k, v in d.items() if k not in ("merged", "changed_files")})
+                {k: v for k, v in d.items() if k not in ("merged", "changed_files", "additions", "deletions")})
         self.diffs[p["url"]] = diff_of(files)
         return url
 
@@ -349,7 +384,7 @@ class SelectionTests(RunBase):
         self.assertEqual(rc, 3)
         got = self.members(res)
         self.assertEqual((got["github.com+o+r+pr1-prgather.md"], got["github.com+o+r+pr1-prdiff.diff"]),
-                         (b"prgather", b"prdiff"))
+                         (b"fresh gather-AI-229-r-pr1-x.md", b"fresh gather-AI-229-r-pr1-x.diff"))
         self.assertEqual([r["reason"] for r in res["required"] if not r["collected"]],
                          ["only for an open pull request this run includes"])
         self.assertEqual(self.tmp_names(), [STAGE + ".tar.gz"])
@@ -485,8 +520,8 @@ class ArchiveTests(RunBase):
 
     def test_bad_content_is_not_collected(self):
         self.pr(GH + "1", files=2)
-        for data, why in ((b'{"message":"not found"}', "not a Git diff"), (b"", "has 0 files"),
-                          (diff_of(1), "has 1 files and the pull request changes 2")):
+        for data, why in ((b'{"message":"not found"}', "not a Git diff"), (b"", "the diff is empty"),
+                          (diff_of(1), "has 1 files and the pull request has 2")):
             with self.subTest(why):
                 self.diffs[GH + "1"] = data
                 rc, res, _ = self.go("--created", GH + "1")
@@ -514,10 +549,57 @@ class ArchiveTests(RunBase):
         self.assertEqual((rc, self.members(res)["same"]), (3, diff_of(1)))
         self.assertIn("already taken", res["required"][-1]["reason"])
 
-    def test_a_tools_earlier_output_is_left_in_place(self):
-        old = self.file("tmp/gather-AI-229-r-pr1-x.md")
-        self.go("--created", self.pr(GH + "1"), "--prgather", GH + "1")
-        self.assertTrue(os.path.exists(old))
+    def snapshot(self):
+        """Every file in ~/tmp as (bytes, inode, mtime)."""
+        return {p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns)
+                for p in Path(self.home, "tmp").iterdir()}
+
+    def earlier_output(self):
+        """A file already there under every name a tool would use, and unrelated ones."""
+        for name in (*EXTRAS.values(), STAGE + "-session.md", "AI-229-session-bundle.md", "notes.md"):
+            self.file("tmp/" + name, b"EARLIER " + name.encode())
+        return self.snapshot()
+
+    def run_with_extras(self):
+        return self.go("--created", self.pr(GH + "1"), "--prgather", GH + "1", "--prdiff", GH + "1")
+
+    def test_files_already_there_are_preserved_byte_for_byte(self):  # R2
+        before = self.earlier_output()
+        rc, res, _ = self.run_with_extras()
+        self.assertEqual((rc, res["status"]), (0, "COMPLETE"))
+        got, after = self.members(res), self.snapshot()
+        after.pop(os.path.basename(res["archive"]))
+        self.assertEqual(after, before)
+        self.assertEqual(got["github.com+o+r+pr1-prgather.md"], b"fresh gather-AI-229-r-pr1-x.md")
+        self.assertEqual(got["github.com+o+r+pr1-prdiff.diff"], b"fresh gather-AI-229-r-pr1-x.diff")
+        self.assertNotIn(b"EARLIER", b"".join(got.values()))
+
+    def test_stale_output_is_never_taken_for_new(self):  # R2
+        before = self.earlier_output()
+        self.gather_writes = False
+        for mode, why in (("silent", "did not write exactly one new file"), ("empty", "wrote an empty file")):
+            with self.subTest(mode):
+                for tool in EXTRAS:
+                    self.tool(tool, mode)
+                rc, res, _ = self.run_with_extras()
+                self.assertEqual((rc, res["status"]), (3, "INCOMPLETE"))
+                lost = {x["name"]: x["reason"] for x in res["required"] if not x["collected"]}
+                self.assertEqual(sorted(lost), ["AI-229-session-bundle.md", "github.com+o+r+pr1-prdiff.diff",
+                                                "github.com+o+r+pr1-prgather.md"])
+                self.assertIn(why, lost["github.com+o+r+pr1-prdiff.diff"])
+                self.assertNotIn(b"EARLIER", b"".join(self.members(res).values()))
+                os.unlink(res["archive"])
+                self.assertEqual(self.snapshot(), before)
+
+    def test_a_tool_that_cannot_be_redirected_is_not_run(self):  # R2
+        before = self.earlier_output()
+        for tool in EXTRAS:
+            self.tool(tool, text=FAKE_TOOL.replace("OUT_DIR", "DEST"))
+        rc, res, _ = self.run_with_extras()
+        self.assertEqual(rc, 3)
+        self.assertIn("cannot be set, so it was not run", res["required"][-1]["reason"])
+        os.unlink(res["archive"])
+        self.assertEqual(self.snapshot(), before)
 
     def assert_failed(self, rc, res):
         self.assertEqual((rc, res["status"], res["archive"]), (1, "FAILED", None))
@@ -557,6 +639,142 @@ class ArchiveTests(RunBase):
         with mock.patch.object(collect, "make_stage", side_effect=lambda key: os.mkdir(old[:-7]) or old[:-7]):
             rc, res, _ = self.go()
         self.assertEqual((rc, res["status"], Path(old).read_bytes()), (1, "FAILED", b"old"))
+
+
+class DiffTests(RunBase):
+    """R1: a full diff counts only when it is whole. The patches come from the real git."""
+
+    def git(self, *args):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        return REAL_RUN(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", self.repo, *args],
+                        check=True, capture_output=True, env=env).stdout
+
+    def git_patch(self, change, *options):
+        """(diff, counts) after change(repo) on a repository with one file of each kind."""
+        self.repo = Path(tempfile.mkdtemp(dir=self.home))
+        self.git("init", "-q")
+        text = "".join(f"{i}\n" for i in range(40))
+        for name, data in (("text", text), ("two words \u00e9", "x\n"), ("moved", text + "m\n"),
+                           ("edited", text + "e\n"), ("script", "s\n"), ("gone", "g\n"), ("void", "")):
+            (self.repo / name).write_text(data)
+        (self.repo / "bin").write_bytes(b"\0" + bytes(range(200)))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        change(self.repo)
+        self.git("add", "-A")
+        diff = self.git("diff", "--cached", "-M", *options)
+        counts = [x.split(b"\t")[:2] for x in self.git("diff", "--cached", "-M", "--numstat").splitlines()]
+        add, gone = (sum(int(c[i]) for c in counts if c[i] != b"-") for i in (0, 1))
+        return diff, {"changed_files": len(counts), "additions": add, "deletions": gone}
+
+    CHANGES = {
+        "hunks": lambda r: (r / "text").write_text((r / "text").read_text().replace("2\n", "two\n")),
+        "no final newline": lambda r: (r / "text").write_text("a\nb"),
+        "quoted name": lambda r: (r / "two words \u00e9").write_text("y\n"),
+        "binary": lambda r: (r / "bin").write_bytes(b"\0" + bytes(range(100, 250))),
+        "new binary": lambda r: (r / "bin2").write_bytes(b"\0\1\2"),
+        "deleted binary": lambda r: (r / "bin").unlink(),
+        "rename": lambda r: (r / "moved").rename(r / "renamed"),
+        "rename and edit": lambda r: ((r / "edited").rename(r / "zz"), (r / "zz").write_text((r / "zz").read_text() + "more\n")),
+        "mode only": lambda r: (r / "script").chmod(0o755),
+        "mode and edit": lambda r: ((r / "script").chmod(0o755), (r / "script").write_text("t\n")),
+        "new": lambda r: (r / "new").write_text("n\n"),
+        "new and empty": lambda r: (r / "new").touch(),
+        "deleted": lambda r: (r / "gone").unlink(),
+        "deleted and empty": lambda r: (r / "void").unlink(),
+    }
+
+    def refused(self, data, counts):
+        try:
+            collect.check_diff(data, counts)
+        except collect.ForgeError as exc:
+            return str(exc)
+        return None
+
+    def test_every_kind_of_whole_patch_is_accepted_and_no_cut_is(self):
+        for name, change in self.CHANGES.items():
+            for options in ((), ("--binary",)):
+                diff, counts = self.git_patch(change, *options)
+                with self.subTest(name, options=options):
+                    self.assertIsNone(self.refused(diff, counts))
+                    # Every line boundary, and each place inside the first and last lines.
+                    cuts = {i + 1 for i, c in enumerate(diff) if c == 10} | set(range(30)) | set(
+                        range(len(diff) - 5, len(diff)))
+                    whole = {len(diff), *([len(diff) - 1] if diff.endswith(b"\n\n") else [])}
+                    passed = [i for i in sorted(cuts - whole) if not self.refused(diff[:i], counts)]
+                    # The one exception: a last line that only says the file ends without a newline.
+                    known = [diff.index(b"\\ No newline")] if name == "no final newline" else []
+                    self.assertEqual(passed, known)
+
+    def test_known_limit_binary_edit_with_mode_change(self):
+        """Cut right after the mode lines, it is a valid mode-only patch and no count differs."""
+        def change(repo):
+            self.CHANGES["binary"](repo)
+            (repo / "bin").chmod(0o755)
+        diff, counts = self.git_patch(change)
+        self.assertIsNone(self.refused(diff, counts))
+        self.assertIsNone(self.refused(diff[:diff.index(b"index ")], counts))
+        self.assertIn("lacks its content", self.refused(diff[:diff.index(b"Binary files")], counts))
+
+    def test_all_kinds_in_one_patch(self):
+        def change(repo):
+            for name in ("hunks", "quoted name", "binary", "rename", "rename and edit", "mode only", "new",
+                         "deleted", "deleted and empty"):
+                self.CHANGES[name](repo)
+        diff, counts = self.git_patch(change)
+        self.assertEqual((counts["changed_files"], self.refused(diff, counts)), (9, None))
+        starts = [m.start() for m in collect.re.finditer(rb"^diff --git ", diff, collect.re.M)]
+        for i in starts[1:]:
+            self.assertIn("files and the pull request has 9", self.refused(diff[:i], counts))
+
+    def test_matching_headers_do_not_hide_a_truncated_patch(self):  # as the review reproduced it
+        whole = diff_of(2)
+        for base in (GH, GT):
+            for data, why in ((whole[:-len(b"+diff --git x\n")], "not a whole patch"),
+                              (whole[:-1], "cut off in its last line"),
+                              (whole[:whole.rindex(b"--- a/1")], "has 2 additions"),
+                              (whole.replace(b"+caf\xe9\n", b"").replace(b"+1,2", b"+1"), "additions")):
+                with self.subTest(base=base, why=why):
+                    url = self.pr(base + "1", files=2)
+                    self.diffs[url] = data
+                    self.assertEqual(len(collect.re.findall(rb"^diff --git ", data, collect.re.M)), 2)
+                    rc, res, _ = self.go("--created", url)
+                    self.assertEqual((rc, res["status"], res["required"][-1]["collected"]), (3, "INCOMPLETE", False))
+                    self.assertFalse([n for n in res["members"] if n.endswith("full.diff")])
+                    self.assertIn(why, res["required"][-1]["reason"])
+                    self.assertIn(res["required"][-1]["reason"], self.members(res)["MANIFEST.md"].decode())
+
+    def test_a_cut_between_hunks_is_found_by_the_counts(self):
+        diff, counts = self.git_patch(self.CHANGES["hunks"])
+        cut = diff[:diff.rindex(b"\n@@ ") + 1]
+        self.assertGreater(diff.count(b"\n@@ "), 1)
+        self.assertIn("additions and the pull request has", self.refused(cut, counts))
+        for what in counts:  # each count is compared
+            self.assertIn(what if what != "changed_files" else "files",
+                          self.refused(diff, {**counts, what: counts[what] + 1}))
+
+    def test_a_pull_request_that_changes_nothing_has_an_empty_diff(self):
+        url = self.pr(GH + "1", files=0)
+        self.log()
+        rc, res, _ = self.go("--created", url)
+        self.assertEqual((rc, self.members(res)["github.com+o+r+pr1-full.diff"]), (0, b""))
+
+    def test_without_the_forges_counts_it_is_unverifiable(self):
+        for missing in ("changed_files", "additions", "deletions"):
+            with self.subTest(missing):
+                rc, res, _ = self.go("--created", self.pr(GT + "1", **{missing: None}))
+                self.assertEqual((rc, res["status"]), (3, "INCOMPLETE"))
+                self.assertIn("cannot be verified", res["required"][-1]["reason"])
+
+    def test_checking_changes_nothing(self):
+        diff, counts = self.git_patch(self.CHANGES["hunks"])
+        before = self.git("status", "--porcelain")
+        here = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, here)
+        with mock.patch.dict(os.environ, GIT_DIR=str(self.repo / ".git")):
+            self.assertIsNone(self.refused(diff, counts))
+        self.assertEqual(self.git("status", "--porcelain"), before)
 
 
 if __name__ == "__main__":
