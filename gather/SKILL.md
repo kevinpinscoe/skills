@@ -1,14 +1,15 @@
 ---
 name: gather
 category: project
-description: Collect what this Claude Code session showed Kevin into one tar.gz named for the current YouTrack issue, holding a gather bundle of the files, a fresh yt-export of the issue and the full Git diff of each open pull request the session opened, asking whether to add evidence files (off by default) or a prgather or prdiff; start it on "/gather" or when Kevin says "gather bundle".
+description: Collect what this Claude Code session showed Kevin into one tar.gz named for the current YouTrack issue, holding a gather bundle of the files, a fresh yt-export of the issue and the full Git diff of each pull request the session created that is not yet merged, asking whether to add evidence files (off by default) or a prgather or prdiff; start it on "/gather" or when Kevin says "gather bundle".
 ---
 
 # Gather
 
 > Collect what this Claude Code session showed Kevin into one `.tar.gz` named for the current
 > YouTrack issue: a `gather` bundle of the files, a fresh `yt-export` of the issue, and the full
-> Git diff of each open pull request, with optional evidence files and `prgather`/`prdiff` output.
+> Git diff of each pull request the session created that is not yet merged, with optional evidence
+> files and `prgather`/`prdiff` output.
 
 ## Prerequisites
 
@@ -53,13 +54,15 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
    installed after the session's last reply), so no files or pull requests are known, name the
    runbook `~/ai/hooks/presented-paths/RUNBOOK.md`, and **carry on**: the issue is still exported.
 
-4. **Which pull requests are still open.** For each URL in `prs`:
+4. **Which pull requests this session created and are not yet merged.** `prs` lists every pull
+   request URL the session's replies showed, so first drop the ones this session only mentioned
+   and did not create. If you cannot tell, keep it. Then, for each one left:
    - GitHub (`https://github.com/.../pull/<n>`): `gh pr view <url> --json state -q .state` —
      open when it prints `OPEN`.
    - Gitea (`https://git.kevininscoe.com/<owner>/<repo>/pulls/<n>`):
      `tea api repos/<owner>/<repo>/pulls/<n>` — open when `"state"` is `"open"`.
 
-   Merged and closed ones are left out. So is a pull request whose state cannot be read; name it
+   Merged and closed ones are left out, with no diff. So is a pull request whose state cannot be read; name it
    in the report.
 
 5. **Ask, in one Claude Code menu** (`AskUserQuestion`, at most 4 questions per call). Skip any
@@ -88,7 +91,8 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
    for a failed export, and never use an older `~/tmp/<KEY>.md` in its place. On any other exit
    status, show the message and stop.
 
-7. **Pull requests.** For **every** open one, write its full Git diff into the staging directory:
+7. **Pull requests.** For **every pull request step 4 found open**, always write its full Git diff
+   into the staging directory, so that it goes into the archive:
    - GitHub: `gh pr diff <url> > <stage>/<owner>-<repo>-pr<n>-full.diff`
    - Gitea: `tea api repos/<owner>/<repo>/pulls/<n>.diff > <stage>/<owner>-<repo>-pr<n>-full.diff`
 
@@ -123,8 +127,8 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
 
 - `collect.py archive` exited 0 and the one `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>.tar.gz` it
   named exists; no other file from this run is left in `~/tmp`.
-- The archive holds a fresh export of the issue and a full Git diff of every open pull request
-  this session opened, or the report says which is missing and why.
+- The archive holds a fresh export of the issue and a full Git diff of every pull request
+  this session created that is not yet merged, or the report says which is missing and why.
 - Evidence was included only after an explicit `Yes`.
 - No Claude Code transcript or tool result was opened or bundled.
 - The report lists the archive's members, and every file left out with its reason.
