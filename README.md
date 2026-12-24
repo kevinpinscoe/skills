@@ -112,7 +112,7 @@ prefix back out of the name would be ambiguous).
 ├── gather/                   # /gather: one tar.gz of a session's files, issue export and PR diffs (AI-209, AI-229; model-invocable)
 │   ├── SKILL.md
 │   ├── run.sh                # explains that it runs inside a session
-│   ├── collect.py            # reads the presented-paths hook log; runs gather and yt-export; writes the archive
+│   ├── collect.py            # reads the presented-paths hook log; finds the session's PRs; writes the archive
 │   └── test_collect.py       # its offline tests
 ├── git-clone-a-repo/
 │   ├── SKILL.md

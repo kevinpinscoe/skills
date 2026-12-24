@@ -1,15 +1,15 @@
 ---
 name: gather
 category: project
-description: Collect what this Claude Code session showed Kevin into one tar.gz named for the current YouTrack issue, holding a gather bundle of the files, a fresh yt-export of the issue and the full Git diff of each pull request the session created that is not yet merged, asking whether to add evidence files (off by default) or a prgather or prdiff; start it on "/gather" or when Kevin says "gather bundle".
+description: Collect what this Claude Code session showed Kevin into one tar.gz named for the current YouTrack issue, holding a gather bundle of the files, a fresh yt-export of the issue and the full Git diff of each pull request the session created that has not been merged, asking whether to add evidence files (off by default) or a prgather or prdiff; start it on "/gather" or when Kevin says "gather bundle".
 ---
 
 # Gather
 
 > Collect what this Claude Code session showed Kevin into one `.tar.gz` named for the current
 > YouTrack issue: a `gather` bundle of the files, a fresh `yt-export` of the issue, and the full
-> Git diff of each pull request the session created that is not yet merged, with optional evidence
-> files and `prgather`/`prdiff` output.
+> Git diff of each pull request the session created that has not been merged, with optional evidence
+> files and `prgather`/`prdiff` output, and a manifest saying whether it is complete.
 
 ## Prerequisites
 
@@ -17,9 +17,9 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   AI-209): it logs every file path and pull request URL each reply reports, which is the only
   record of what this session showed Kevin. Check with
   `python3 -I ~/ai/hooks/presented-paths/install.py status`.
-- `gather` 1.2.0 or later on `PATH` (`--non-interactive`); `yt-export` for the issue;
+- `gather` 1.2.0 or later on `PATH` (`--non-interactive`); `yt-export` for the issue; `prr`,
   `prgather` and `prdiff` for pull requests (all in `~/private-tools`).
-- `tea` (Gitea) and `gh` (GitHub) authenticated, to read each pull request's state and diff.
+- Read access to the forges, as `prr` gets it (Gitea through Parzival), and `gh` for GitHub diffs.
 - This runs **inside** the Claude Code session whose files it bundles. Its `run.sh` only
   explains that: started from the `skills` chooser there is no session to bundle.
 
@@ -29,7 +29,7 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
 | --------- | ------------------------------------------------------------------ | ---------------------------------------------------- |
 | `KEY`     | YouTrack issue key to export, and to name the archive after       | The issue this session is working now; else ask      |
 | Evidence  | Whether to add this session's evidence files                       | **No**: never collected unless Kevin says yes        |
-| Each PR   | `prgather`, `prdiff` or nothing more, on top of the full Git diff  | Asked in the menu; the full Git diff is always made  |
+| Each PR   | `prgather`, `prdiff` or nothing more, for each **open** PR         | Asked in the menu; the full Git diff is always made  |
 
 ## Instructions
 
@@ -54,84 +54,85 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
    installed after the session's last reply), so no files or pull requests are known, name the
    runbook `~/ai/hooks/presented-paths/RUNBOOK.md`, and **carry on**: the issue is still exported.
 
-4. **Which pull requests this session created and are not yet merged.** `prs` lists every pull
-   request URL the session's replies showed, so first drop the ones this session only mentioned
-   and did not create. If you cannot tell, keep it. Then, for each one left:
-   - GitHub (`https://github.com/.../pull/<n>`): `gh pr view <url> --json state -q .state` —
-     open when it prints `OPEN`.
-   - Gitea (`https://git.kevininscoe.com/<owner>/<repo>/pulls/<n>`):
-     `tea api repos/<owner>/<repo>/pulls/<n>` — open when `"state"` is `"open"`.
+4. **Work out which pull requests this session created.** Every one that has **not been merged**
+   (open, draft, or closed without merging) gets a full Git diff in the archive. The log's `prs`
+   are only the URLs that replies *named*: a pull request can be named without being created
+   here, and created without being named. Neither forge records which session created one, so
+   only you can say. From **this conversation**, not from the log, gather:
+   - `--created <url>` for each pull request you saw being created here (the `gh pr create` or
+     `tea pr create` output, or the record you made of it on the issue or in this lane's section
+     of `CHECKPOINT.md`);
+   - `--mentioned <url>=<reason>` for each one that was only referred to. Use it only when you
+     know that. **When you cannot tell, give neither**: it is then included and reported;
+   - `--issue <KEY>` for each other issue this session worked;
+   - `--repo <host>/<owner>/<repo>` for each repository this session pushed a branch to;
+   - `--context-complete` only if you still have this whole conversation. After a context summary,
+     or if anything about pull requests is unclear, use `--context-incomplete "<why>"` instead.
 
-   Merged and closed ones are left out, with no diff. So is a pull request whose state cannot be read; name it
-   in the report.
+   **Never open a Claude Code transcript or `tool-results/` file to settle this.** Then run, with
+   those options:
+
+   ```bash
+   python3 -I ~/.claude/skills/gather/collect.py prs --session <SESSION_ID> --key <KEY> <OPTIONS>
+   ```
+
+   It also looks in the issue's export, each repository's newest pull requests and Gitea, reads
+   every one's merge status from its forge, and prints `prs` (each with `status`, `provenance` and
+   `eligible`), `uncertain` and `checked`. For each one whose `provenance` is `unknown`, add
+   `--created` or `--mentioned` if this conversation settles it, and leave it alone if not. Never
+   mark one as mentioned just to clear an uncertainty.
 
 5. **Ask, in one Claude Code menu** (`AskUserQuestion`, at most 4 questions per call). Skip any
    question that has nothing to ask about, and skip the call when none remain. **The issue export
-   and each open pull request's Git diff are not questions**: they are always made.
+   and the full Git diffs are not questions**: they are always made.
    - **Evidence**, only when `evidence` is not empty. Header `Evidence`. Question: "Include the
      N evidence files this session produced (under ~/evidence/) in the gather bundle?" Options:
      `No (Recommended)` — "Leave evidence out; the default" — and `Yes` — "Add them after the
      session's other files". Never include evidence without a `Yes`.
-   - **One question per open pull request**, header `PR <n>`. Question: "The full Git diff of
-     <full URL> is always included. What else should be added for it?" Options: `prgather` —
-     "every changed file in full"; `prdiff` — "a second diff, of its latest commit only";
-     `Nothing more` — "only the full Git diff". With more than 3 open pull requests (or more
-     than 4 with no evidence question), ask the rest in a second call.
+   - **One question per pull request that is `eligible` with `state` `open`**, header `PR <n>`.
+     Question: "The full Git diff of <full URL> is always included. What else should be added for
+     it?" Options: `prgather` — "every changed file in full"; `prdiff` — "a second diff, of its
+     latest commit only"; `Nothing more` — "only the full Git diff". Ask the ones that do not fit
+     in a second call.
 
-6. **Bundle the files and export the issue.** Run, adding `--evidence` only if Kevin answered Yes:
-
-   ```bash
-   python3 -I ~/.claude/skills/gather/collect.py bundle --session <SESSION_ID> --key <KEY>
-   ```
-
-   It creates the staging directory `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>/`, puts the session
-   bundle and a fresh `yt-export` of the issue in it, and prints JSON with `stage`, `bundled`,
-   `outputs` and `problems`. **Read `problems`**: it exits 0 when only one of the two could be
-   made. Report each problem with its reason and carry on. Never try another credential or route
-   for a failed export, and never use an older `~/tmp/<KEY>.md` in its place. On any other exit
-   status, show the message and stop.
-
-7. **Pull requests.** For **every pull request step 4 found open**, always write its full Git diff
-   into the staging directory, so that it goes into the archive:
-   - GitHub: `gh pr diff <url> > <stage>/<owner>-<repo>-pr<n>-full.diff`
-   - Gitea: `tea api repos/<owner>/<repo>/pulls/<n>.diff > <stage>/<owner>-<repo>-pr<n>-full.diff`
-
-   Keep the `-full.diff` ending: step 8 checks those files, because `tea api` exits 0 with an
-   error message as its output. If a command fails, delete its file and report the message.
-
-   Then, for each `prgather` or `prdiff` answer, run `prgather <url>` or `prdiff <url>`. Each
-   prints `prgather: wrote <path> …` or `prdiff: wrote <path> …` on stderr; keep that path for
-   step 8. A failure is reported with its message; carry on with the others.
-
-8. **Archive.** Run, with one `--add` for each path from step 7:
+6. **Run it**, with the same options as step 4, `--evidence` only if Kevin answered Yes, and
+   `--prgather <url>` or `--prdiff <url>` for each such answer:
 
    ```bash
-   python3 -I ~/.claude/skills/gather/collect.py archive --stage <STAGE> --add <PATH>
+   python3 -I ~/.claude/skills/gather/collect.py run --session <SESSION_ID> --key <KEY> <OPTIONS>
    ```
 
-   It writes `<STAGE>.tar.gz`, checks it against the collected files, then removes the staging
-   directory and prints JSON with `archive`, `members` and `problems` (such as a `-full.diff`
-   that was not a Git diff). Exit 1 means no archive was made: show the message, which names the
-   directory where the files were kept, or says there was nothing to archive.
+   It collects everything, writes and checks the archive, and prints JSON whose `status` is:
 
-9. **Report.** Verify the archive with `test -e` in this same turn, then give, as `~/` paths
-   (never `/home/<user>/…`):
-   - the archive, its members, and how many files the session bundle holds (and whether evidence
-     was added);
-   - each pull request's full URL and what was included for it;
-   - everything missing, each with its reason: `problems` from steps 6 and 8, failed commands,
-     and plainly **the issue export or a pull request's Git diff if either could not be made**;
-   - the files left out, each with its reason from `dropped`, and pull requests left out.
+   | `status`     | Exit | Meaning                                                                       |
+   | ------------ | ---- | ----------------------------------------------------------------------------- |
+   | `COMPLETE`   | 0    | Every required artifact is present and verified, and nothing is uncertain     |
+   | `INCOMPLETE` | 3    | An archive was made, but something required is missing or cannot be established |
+   | `FAILED`     | 1    | No verified archive. `kept` names the directory with what was collected       |
+
+   Exit 2 means an option was wrong and nothing was done: correct it. Never try another credential
+   or route for something that failed, and never put an older export in its place.
+
+7. **Report.** Verify the archive (or, for `FAILED`, the `kept` directory) with `test -e` in this
+   same turn, then give, with `~/` paths (never `/home/<user>/…`):
+   - **the status, first and in capitals.** Never call an `INCOMPLETE` or `FAILED` run done;
+   - the archive, its `members`, and how many files the session bundle holds (and whether
+     evidence was added);
+   - for anything but `COMPLETE`: each `required` item not collected with its `reason`, and
+     everything in `uncertain`;
+   - every pull request found, by full URL, with its merge status, and whether it was included, or
+     excluded and why (`excluded`);
+   - `excluded_files`, each with its reason, and `note` if there is one.
 
 ## Success Criteria
 
-- `collect.py archive` exited 0 and the one `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>.tar.gz` it
-  named exists; no other file from this run is left in `~/tmp`.
-- The archive holds a fresh export of the issue and a full Git diff of every pull request
-  this session created that is not yet merged, or the report says which is missing and why.
+- The report gives the status `collect.py run` printed, and for `COMPLETE` or `INCOMPLETE` the one
+  `~/tmp/gather-<KEY>-<YYYY-MM-DD-HH-MM>.tar.gz` it named exists, with a `MANIFEST.md` inside.
+- Every pull request the session created that has not been merged has its full Git diff in the
+  archive, or is named as missing with the reason.
+- Nothing that could not be established was left unsaid.
 - Evidence was included only after an explicit `Yes`.
 - No Claude Code transcript or tool result was opened or bundled.
-- The report lists the archive's members, and every file left out with its reason.
 
 ## Notes
 
@@ -146,10 +147,15 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   re-bundled.
 - **Transcripts are always left out** (AI-229): `*.jsonl` files and `tool-results/` directories
   under `~/.claude/projects/`, of any session, which agents are denied reading. `collect.py`
-  decides that from the path and never opens them. Never bundle one by hand either.
+  decides that from the path and never opens them. Never bundle one by hand either. This rule, the
+  evidence rule and the earlier-output rule all look at what a symbolic link resolves to as well.
 - **The full Git diff is not `prdiff`'s**: `prdiff` covers only the latest commit by default. The
-  forge's own diff covers everything the pull request changes against its merge base (AI-229).
+  forge's own diff covers everything the pull request changes against its merge base, and its files
+  are counted against the number the forge reports (AI-229).
+- **What discovery cannot see**: a pull request in a repository not given with `--repo`, unless it is
+  on Gitea with an issue key in its title. In a listed repository only the newest are looked at (100
+  on GitHub, 50 on Gitea), matched on the issue keys. That is why step 4 starts from what you know.
 - **A session started before the hook was installed** has a log only from the installation on.
-- Tests: `python3 -I ~/.claude/skills/gather/test_collect.py` (scratch HOME,
-  `gather` and `yt-export` stubbed).
+- Tests: `python3 -I ~/.claude/skills/gather/test_collect.py` (scratch HOME, the
+  tools and both forges stubbed).
 - Related: `gather`, `prgather` and `prdiff` in `~/private-tools/RUNBOOK.md`.
