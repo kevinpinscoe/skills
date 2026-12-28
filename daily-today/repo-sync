@@ -204,6 +204,22 @@ def push_target(repo, branch):
     for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
         if git(repo, "config", "--get-all", key, check=False).stdout.strip():
             raise RepoSyncError(f"{key} is configured, so `git push` may update other refs")
+    # The outgoing range is computed against what was FETCHED from this remote, so it says what
+    # the push destination lacks only when the push goes to that same, single URL (KSA-367 review).
+    fetch = git(repo, "remote", "get-url", "--all", remote, check=False)
+    push = git(repo, "remote", "get-url", "--push", "--all", remote, check=False)
+    fetch_urls = [u for u in fetch.stdout.splitlines() if u.strip()]
+    push_urls = [u for u in push.stdout.splitlines() if u.strip()]
+    if fetch.returncode != 0 or push.returncode != 0 or not fetch_urls or not push_urls:
+        raise RepoSyncError(f"the URLs of remote {remote} could not be read")
+    if push_urls == ["no_push"]:
+        raise RepoSyncError(f"the push URL of {remote} is no_push")
+    if len(push_urls) != 1 or len(fetch_urls) != 1:
+        raise RepoSyncError(f"remote {remote} has {len(fetch_urls)} fetch and {len(push_urls)} push URL(s); "
+                            "a push to several destinations is not checked")
+    if push_urls != fetch_urls:
+        raise RepoSyncError(f"remote {remote} pushes to a different URL than it fetches from, so what "
+                            "the push destination lacks cannot be established")
     return remote, f"refs/heads/{branch}", dest_branch, tracking
 
 
@@ -251,8 +267,12 @@ def outgoing(repo, branch, fetch=False):
                 if reasons:
                     result["protected"].append({"commit": commit[:12], "status": status, "path": path,
                                                 "from": src, "reasons": reasons})
+        # Explicit refspec, and nothing implicit: no tags (push.followTags) and no submodule pushes
+        # (push.recurseSubmodules, submodule.recurse), since only these commits were inspected.
+        refspec = f"{local_ref}:refs/heads/{dest_branch}"
         result.update(status="ok", commits=len(commits),
-                      command=f"git push {shlex.quote(remote)} {local_ref}:refs/heads/{dest_branch}")
+                      command=("git push --no-follow-tags --recurse-submodules=no "
+                               f"{shlex.quote(remote)} {shlex.quote(refspec)}"))
     except RepoSyncError as e:
         result["error"] = str(e)
     return result
@@ -590,9 +610,6 @@ def _push_check(args):
     info = sync_state(repo)
     if info["operation_in_progress"]:
         print(f"REFUSED: a {info['operation_in_progress']} is in progress")
-        return 4
-    if info["push_disabled"]:
-        print("REFUSED: the push remote is no_push")
         return 4
     out = outgoing(repo, info["branch"], fetch=not args.no_fetch)
     if out["status"] != "ok":

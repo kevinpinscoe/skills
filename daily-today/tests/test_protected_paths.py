@@ -248,7 +248,7 @@ class ProtectedPaths(unittest.TestCase):
         self.assertEqual(self.classify(repo)["outgoing_protected"], [])
         rc, out = self.push_check(repo, "--no-fetch")
         self.assertEqual(rc, 0, out)
-        self.assertIn("PUSH WITH: git push origin refs/heads/main:refs/heads/main", out)
+        self.assertIn("PUSH WITH: git push --no-follow-tags --recurse-submodules=no origin refs/heads/main:refs/heads/main", out)
 
     def test_failed_history_inspection_refuses_the_push(self):
         repo = self.dotfiles()
@@ -292,9 +292,18 @@ class ProtectedPaths(unittest.TestCase):
         (repo / "tmux/.tmux.conf").write_text("x\n")
         git(repo, "commit", "-qam", "ordinary")
         rc, out = self.push_check(repo, "--no-fetch")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("for backup/main", out)
-        self.assertIn("PUSH WITH: git push backup refs/heads/main:refs/heads/main", out)
+        # Whether simple + branch.<b>.pushRemote yields a usable @{push} depends on the Git version:
+        # it resolves on 2.98 (this Mac), while the reviewer's 2.56.1 run of this test failed. A
+        # SAFE for the real push remote and a conservative REFUSED are both correct; SAFE for the
+        # fetch remote never is.
+        if rc == 0:
+            self.assertIn("for backup/main", out)
+            self.assertIn("PUSH WITH: git push --no-follow-tags --recurse-submodules=no backup "
+                          "refs/heads/main:refs/heads/main", out)
+        else:
+            self.assertEqual(rc, 4, out)
+            self.assertIn("REFUSED:", out)
+        self.assertNotIn("origin/main", out)
 
     def test_push_check_refreshes_a_rewound_destination(self):
         repo = self.dotfiles()
@@ -308,6 +317,62 @@ class ProtectedPaths(unittest.TestCase):
         self.assertEqual(self.push_check(repo, "--no-fetch")[0], 0)   # the stale ref hides it
         rc, out = self.push_check(repo)                               # refreshed: it would go again
         self.assertEqual(rc, 3, out)
+
+    def test_different_push_url_is_refused(self):
+        """Fetch remote already has the protected commit; the push remote does not (review of PR #70)."""
+        repo = self.dotfiles()
+        fetch_url = git(repo, "remote", "get-url", "origin").strip()
+        push_bare = self.root / "remotes-push" / "dotfiles.git"
+        push_bare.parent.mkdir(parents=True)
+        subprocess.run(["git", "clone", "-q", "--bare", fetch_url, str(push_bare)], check=True,
+                       env=dict(os.environ, **GIT_ENV))
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "commit", "-qam", "accidental")
+        git(repo, "push", "-q")                                  # now on the FETCH destination only
+        git(repo, "remote", "set-url", "--push", "origin", str(push_bare))
+        (repo / "README.md").write_text("later\n")
+        git(repo, "commit", "-qam", "ordinary")
+        self.assertNotIn(git(repo, "rev-parse", "HEAD~1").strip(),
+                         git(push_bare, "rev-list", "--all"))      # the push destination lacks it
+        for extra in (["--no-fetch"], []):
+            rc, out = self.push_check(repo, *extra)
+            self.assertEqual(rc, 4, out)
+            self.assertIn("pushes to a different URL than it fetches from", out)
+            self.assertNotIn("SAFE", out)
+
+    def test_several_push_urls_and_no_push_are_refused(self):
+        repo = self.dotfiles()
+        (repo / "README.md").write_text("x\n")
+        git(repo, "commit", "-qam", "ordinary")
+        url = git(repo, "remote", "get-url", "origin").strip()
+        git(repo, "remote", "set-url", "--add", "--push", "origin", url)
+        git(repo, "remote", "set-url", "--add", "--push", "origin", str(self.root / "elsewhere.git"))
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("push URL(s)", out)
+        git(repo, "config", "--unset-all", "remote.origin.pushurl")
+        git(repo, "remote", "set-url", "--push", "origin", "no_push")
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("no_push", out)
+
+    def test_push_command_is_quoted_and_pushes_nothing_implicit(self):
+        repo = self.dotfiles()
+        git(repo, "config", "push.followTags", "true")
+        git(repo, "config", "push.recurseSubmodules", "on-demand")
+        (repo / "README.md").write_text("x\n")
+        git(repo, "commit", "-qam", "ordinary")
+        git(repo, "tag", "-a", "-m", "t", "v-uninspected")
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 0, out)
+        cmd = out.split("PUSH WITH: ", 1)[1].strip()
+        import shlex as _shlex
+        argv = _shlex.split(cmd)
+        self.assertEqual(argv[:4], ["git", "push", "--no-follow-tags", "--recurse-submodules=no"])
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
+        bare = git(repo, "remote", "get-url", "origin").strip()
+        self.assertNotIn("v-uninspected", git(bare, "tag"))       # followTags did not apply
+        self.assertEqual(git(bare, "rev-parse", "main"), git(repo, "rev-parse", "HEAD"))
 
     # --- committing beside an already-staged protected file --------------------------------
     def test_ordinary_commit_never_takes_a_staged_protected_file(self):

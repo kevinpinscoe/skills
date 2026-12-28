@@ -413,9 +413,12 @@ disable-model-invocation: true
      ```
 
      It refreshes the push destination's ref and inspects every commit that push would send.
-     - exit `0` with `PUSH WITH: git push <remote> refs/heads/<b>:refs/heads/<b>`: push with
-       **exactly that command**, never a bare `git push`, so the destination is the one that was
-       checked. `NOTHING TO PUSH` means skip the push.
+     - exit `0` with `PUSH WITH: git push --no-follow-tags --recurse-submodules=no <remote>
+       refs/heads/<b>:refs/heads/<b>`: push with **exactly that command**, never a bare
+       `git push`. Then the destination is the one that was checked, and no tag or submodule is
+       pushed implicitly. `NOTHING TO PUSH` means skip the push.
+     - It refuses (exit `4`) when the remote pushes to a different URL than it fetches from, or to
+       several URLs, or is `no_push`. The range it inspected is only valid for the URL it fetched.
      - exit `3` (`REFUSED: … protected change(s)`): do not push the repository from this
        skill, even if the user asks or the commits predate this run. Report the commits, paths
        and `why:` lines as needing the change workflow (step 6b), and move on.
