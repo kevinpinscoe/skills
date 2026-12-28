@@ -17,10 +17,28 @@ Commands:
       Say, in one line per path, what restoring would discard, then print the
       exact commands that would restore it.
 
+Protected paths (KSA-367): classify marks every local change, and every
+outgoing commit's file, that touches a security-sensitive path listed in
+protected-paths.json (beside this script; REPO_SYNC_PROTECTED overrides it):
+git configuration and credential helpers, GitHub CLI auth configuration,
+agent credential wrappers, credential policy files. The skill then offers no
+commit, push, restore or rebase for it. A protected-paths file that cannot be
+read is an error, never "nothing is protected".
+
+  push-check <repo> [--no-fetch]
+      Refresh the push destination's ref, then inspect EVERY commit `git push`
+      would send (merge commits for the paths they change against every
+      parent). Exit 0 with the one push command to run, 3 when a commit touches
+      a protected path, 4 when the destination or history cannot be
+      established. The skill runs it before every push attempt.
+  verify-commit <repo> path [path ...]
+      Exit 0 only when HEAD changes a subset of the paths and nothing
+      protected: run after `git commit --only -- <paths>`.
+
 repo-sync never changes the working tree, the index, a branch or a stash.
 The only thing it writes is a view-diff script under ~/tmp, and the only
 repository state it updates is the remote-tracking refs, through the fetch
-in classify (skipped with --no-fetch).
+in classify and push-check (skipped with --no-fetch).
 """
 
 import argparse
@@ -42,6 +60,222 @@ MACHINE_SUFFIX = re.compile(r"^(?P<stem>.+?)[-_ ]\d{8,14}(?:[-_ ]\d+)?$")
 
 class RepoSyncError(Exception):
     pass
+
+
+PROTECTED_FILE = Path(__file__).resolve().with_name("protected-paths.json")
+
+
+def _glob_regex(pattern):
+    """'*' within a segment, '**/' any directories, a bare '**' everything."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out + r"\Z")
+
+
+def _origin_key(url):
+    """owner/repo from any git URL form: scheme, user, host, port and .git dropped."""
+    url = url.strip().rstrip("/")
+    url = re.sub(r"\.git$", "", url)
+    url = re.sub(r"^[a-z+]+://[^/]+/", "", url)      # ssh://git@host:2223/owner/repo
+    url = re.sub(r"^[^/:]+@[^/:]+:", "", url)        # git@host:owner/repo
+    return "/".join(url.split("/")[-2:])
+
+
+def validate_rules(data):
+    """The reason DATA is not a usable rules file, or "" when it is."""
+    if not isinstance(data, dict):
+        return "the top level is not an object"
+    unknown = set(data) - {"_comment", "global", "repos"}
+    if unknown:
+        return f"unknown keys {sorted(unknown)}"
+    if not isinstance(data.get("global"), list) or not isinstance(data.get("repos"), dict):
+        return "'global' must be a list and 'repos' an object"
+    groups = [("global", data["global"])] + [(f"repos.{k}", v) for k, v in data["repos"].items()]
+    count = 0
+    for name, rules in groups:
+        if not isinstance(rules, list):
+            return f"{name} is not a list"
+        for i, rule in enumerate(rules):
+            if (not isinstance(rule, dict) or set(rule) != {"pattern", "reason"}
+                    or not all(isinstance(rule[k], str) and rule[k].strip() for k in rule)):
+                return f"{name}[{i}] must have exactly a non-empty 'pattern' and 'reason'"
+            if rule["pattern"].startswith("/") or "\\" in rule["pattern"]:
+                return f"{name}[{i}] pattern must be repository-relative"
+            try:
+                _glob_regex(rule["pattern"])
+            except re.error as e:
+                return f"{name}[{i}] pattern does not compile: {e}"
+            count += 1
+    if not data["global"] or count == 0:
+        return "no rules"
+    return ""
+
+
+def load_protected(repo):
+    path = Path(os.environ.get("REPO_SYNC_PROTECTED") or PROTECTED_FILE)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise RepoSyncError(f"cannot read the protected-paths list {path}: {e}; "
+                            "treat every change as protected until it is fixed")
+    problem = validate_rules(data)
+    if problem:
+        raise RepoSyncError(f"the protected-paths list {path} is invalid ({problem}); "
+                            "treat every change as protected until it is fixed")
+    origin = git(repo, "remote", "get-url", "origin", check=False).stdout.strip()
+    key = _origin_key(origin) if origin else ""
+    rules = []  # this repository's own rules first: their reason is the more specific one
+    for suffix, entries in data.get("repos", {}).items():
+        if key and key == suffix:
+            rules.extend((r["pattern"], r["reason"], suffix) for r in entries)
+    for rule in data.get("global", []):
+        rules.append((rule["pattern"], rule["reason"], "global"))
+    return [(_glob_regex(p), "/" not in p, p, why, scope) for p, why, scope in rules]
+
+
+def protected_reasons(rules, *paths):
+    """The reasons PATHS are protected, one per matching rule, or []."""
+    found = []
+    for path in paths:
+        if not path:
+            continue
+        for rx, basename_only, pattern, why, _ in rules:
+            target = Path(path).name if basename_only else path
+            if rx.match(target):
+                found.append(f"{path}: {why}")
+                break
+    return found
+
+
+def _name_status(repo, *args):
+    """[(status, path, from)] from `git diff-tree -r -M -z --name-status ARGS`; RepoSyncError on failure."""
+    proc = git(repo, "diff-tree", "-r", "-M", "-z", "--name-status", "--no-commit-id", *args, check=False)
+    if proc.returncode != 0:
+        raise RepoSyncError(f"git diff-tree {' '.join(args)} failed: {proc.stderr.strip()}")
+    fields, out, i = proc.stdout.split("\0"), [], 0
+    while i < len(fields):
+        status = fields[i]
+        i += 1
+        if not status:
+            continue
+        if status[0] in "RC":
+            out.append((status, fields[i + 1], fields[i]))
+            i += 2
+        else:
+            out.append((status, fields[i], ""))
+            i += 1
+    return out
+
+
+def push_target(repo, branch):
+    """(remote, local ref, remote branch, remote-tracking ref) that `git push` would update for BRANCH.
+
+    Raises RepoSyncError whenever that cannot be determined with certainty: no @{push}, a
+    push.default of matching or nothing, configured push refspecs or a mirror remote.
+    """
+    if not branch:
+        raise RepoSyncError("HEAD is detached, so there is no branch to push")
+    mode = git(repo, "config", "--get", "push.default", check=False).stdout.strip() or "simple"
+    if mode in ("matching", "nothing"):
+        raise RepoSyncError(f"push.default is {mode}, so `git push` does not name one destination")
+    track = git(repo, "rev-parse", "-q", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{push}}",
+                check=False)
+    full = git(repo, "rev-parse", "-q", "--symbolic-full-name", f"{branch}@{{push}}", check=False)
+    tracking = full.stdout.strip()
+    if track.returncode != 0 or full.returncode != 0 or not tracking.startswith("refs/remotes/"):
+        raise RepoSyncError(f"the push destination of {branch} cannot be determined "
+                            f"({(track.stderr or full.stderr).strip() or 'no @{push}'})")
+    rest = tracking[len("refs/remotes/"):]
+    remotes = [r for r in git(repo, "remote").stdout.split() if rest.startswith(r + "/")]
+    if len(remotes) != 1:
+        raise RepoSyncError(f"cannot tell which remote {tracking} belongs to")
+    remote = remotes[0]
+    dest_branch = rest[len(remote) + 1:]
+    for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
+        if git(repo, "config", "--get-all", key, check=False).stdout.strip():
+            raise RepoSyncError(f"{key} is configured, so `git push` may update other refs")
+    # The outgoing range is computed against what was FETCHED from this remote, so it says what
+    # the push destination lacks only when the push goes to that same, single URL (KSA-367 review).
+    fetch = git(repo, "remote", "get-url", "--all", remote, check=False)
+    push = git(repo, "remote", "get-url", "--push", "--all", remote, check=False)
+    fetch_urls = [u for u in fetch.stdout.splitlines() if u.strip()]
+    push_urls = [u for u in push.stdout.splitlines() if u.strip()]
+    if fetch.returncode != 0 or push.returncode != 0 or not fetch_urls or not push_urls:
+        raise RepoSyncError(f"the URLs of remote {remote} could not be read")
+    if push_urls == ["no_push"]:
+        raise RepoSyncError(f"the push URL of {remote} is no_push")
+    if len(push_urls) != 1 or len(fetch_urls) != 1:
+        raise RepoSyncError(f"remote {remote} has {len(fetch_urls)} fetch and {len(push_urls)} push URL(s); "
+                            "a push to several destinations is not checked")
+    if push_urls != fetch_urls:
+        raise RepoSyncError(f"remote {remote} pushes to a different URL than it fetches from, so what "
+                            "the push destination lacks cannot be established")
+    return remote, f"refs/heads/{branch}", dest_branch, tracking
+
+
+def outgoing(repo, branch, fetch=False):
+    """Every commit `git push` would send, inspected one by one for protected paths.
+
+    Returns {"status": "ok"|"failed", "remote", "destination", "command", "commits",
+    "protected": [{commit, status, path, from, reasons}], "error"}. "failed" means the push
+    must be refused: the destination or the outgoing history could not be established.
+    A merge commit is checked for the paths it changes relative to EVERY parent (its own
+    resolution); what it brings in from a side branch is checked as those commits.
+    """
+    result = {"status": "failed", "remote": "", "destination": "", "command": "", "commits": 0,
+              "protected": [], "error": ""}
+    try:
+        rules = load_protected(repo)
+        remote, local_ref, dest_branch, tracking = push_target(repo, branch)
+        result.update(remote=remote, destination=f"{remote}/{dest_branch}")
+        if fetch:
+            proc = git(repo, "fetch", "--quiet", remote,
+                       f"+refs/heads/{dest_branch}:{tracking}", check=False)
+            if proc.returncode != 0:
+                raise RepoSyncError(f"fetching {remote}/{dest_branch} failed: {proc.stderr.strip()}")
+        if git(repo, "rev-parse", "-q", "--verify", tracking, check=False).returncode != 0:
+            raise RepoSyncError(f"{tracking} does not exist, so the outgoing range is unknown")
+        proc = git(repo, "rev-list", "--topo-order", "--reverse", local_ref, f"^{tracking}", check=False)
+        if proc.returncode != 0:
+            raise RepoSyncError(f"the outgoing commits could not be listed: {proc.stderr.strip()}")
+        commits = proc.stdout.split()
+        for commit in commits:
+            line = git(repo, "rev-list", "--parents", "-n", "1", commit, check=False)
+            if line.returncode != 0:
+                raise RepoSyncError(f"the parents of {commit[:12]} could not be read")
+            parents = line.stdout.split()[1:]
+            if len(parents) <= 1:
+                changes = _name_status(repo, "--root", commit) if not parents else \
+                    _name_status(repo, parents[0], commit)
+            else:
+                per_parent = [_name_status(repo, par, commit) for par in parents]
+                touched = [{p for c in ns for p in (c[1], c[2]) if p} for ns in per_parent]
+                common = set.intersection(*touched)
+                changes = [c for c in per_parent[0] if c[1] in common or (c[2] and c[2] in common)]
+            for status, path, src in changes:
+                reasons = protected_reasons(rules, path, src)
+                if reasons:
+                    result["protected"].append({"commit": commit[:12], "status": status, "path": path,
+                                                "from": src, "reasons": reasons})
+        # Explicit refspec, and nothing implicit: no tags (push.followTags) and no submodule pushes
+        # (push.recurseSubmodules, submodule.recurse), since only these commits were inspected.
+        refspec = f"{local_ref}:refs/heads/{dest_branch}"
+        result.update(status="ok", commits=len(commits),
+                      command=("git push --no-follow-tags --recurse-submodules=no "
+                               f"{shlex.quote(remote)} {shlex.quote(refspec)}"))
+    except RepoSyncError as e:
+        result["error"] = str(e)
+    return result
 
 
 def git(repo, *args, check=True, text=True):
@@ -84,8 +318,8 @@ def sync_state(repo):
     if not branch:
         info["state"] = "detached"
         return info
-    upstream = git(repo, "rev-parse", "-q", "--abbrev-ref", f"{branch}@{{upstream}}",
-                   check=False).stdout.strip()
+    up = git(repo, "rev-parse", "-q", "--abbrev-ref", f"{branch}@{{upstream}}", check=False)
+    upstream = up.stdout.strip() if up.returncode == 0 else ""
     push_url = git(repo, "remote", "get-url", "--push", "origin", check=False).stdout.strip()
     info["push_disabled"] = push_url == "no_push"
     if not upstream:
@@ -188,16 +422,29 @@ def classify(repo, fetch=True):
     renames = find_probable_renames(repo, entries)
     paired = {p["from"] for p in renames} | {p["to"] for p in renames}
     changes = []
+    rules = load_protected(repo)
     for pair in renames:
-        changes.append({"type": "probable-rename", "paths": [pair["from"], pair["to"]], **pair})
+        change = {"type": "probable-rename", "paths": [pair["from"], pair["to"]], **pair}
+        change["reasons"] = protected_reasons(rules, pair["from"], pair["to"])
+        change["protected"] = bool(change["reasons"])
+        changes.append(change)
     for e in entries:
         if e["path"] in paired:
             continue
         change = {"type": e["kind"], "paths": [e["path"]], "staged": e["staged"]}
         if e["from"]:
             change["from"] = e["from"]
+        change["reasons"] = protected_reasons(rules, e["path"], e["from"])
+        change["protected"] = bool(change["reasons"])
         changes.append(change)
+    out = outgoing(repo, info["branch"]) if info["branch"] else \
+        {"status": "failed", "error": "HEAD is detached", "protected": [], "commits": 0, "destination": ""}
     info.update({
+        "protected_changes": sum(c["protected"] for c in changes),
+        "staged_protected": sorted({p for c in changes if c["protected"] and c.get("staged")
+                                    for p in c["paths"] + ([c["from"]] if c.get("from") else [])}),
+        "outgoing": {k: out[k] for k in ("status", "destination", "commits", "error")},
+        "outgoing_protected": out["protected"],
         "repo": home_relative(repo),
         "dirty": bool(changes),
         "changes": changes,
@@ -221,6 +468,18 @@ def render(info):
         lines.append("push: disabled (no_push remote)")
     if info["fetch_error"]:
         lines.append(f"WARNING: fetch failed: {info['fetch_error']}")
+    og = info.get("outgoing", {})
+    if og.get("status") == "failed" and (info.get("ahead") or info["state"] in ("no-upstream", "detached")):
+        lines.append(f"OUTGOING NOT INSPECTED: {og.get('error')}; do not push this repository from this skill")
+    for o in info.get("outgoing_protected", []):
+        src = f" from {o['from']}" if o["from"] else ""
+        lines.append(f"PROTECTED OUTGOING: unpushed commit {o['commit']} changes {o['path']}{src} "
+                     f"({o['status']}); do not push this repository from this skill")
+        lines.extend(f"    why: {r}" for r in o["reasons"])
+    if info.get("staged_protected"):
+        lines.append("STAGED PROTECTED: " + ", ".join(info["staged_protected"])
+                     + " already staged; commit other changes only with `git commit --only -- <paths>`"
+                     " and repo-sync verify-commit")
     for n, c in enumerate(info["changes"], 1):
         if c["type"] == "probable-rename":
             note = ("machine-generated name, recommend restore" if c["machine_generated"]
@@ -231,6 +490,9 @@ def render(info):
             staged = " (staged)" if c.get("staged") else ""
             src = f" from {c['from']}" if c.get("from") else ""
             lines.append(f"  change {n}: {c['type']}{staged} {c['paths'][0]}{src}")
+        if c.get("protected"):
+            lines[-1] += "  [PROTECTED: security-sensitive, change workflow only]"
+            lines.extend(f"    why: {r}" for r in c["reasons"])
     if not info["changes"]:
         lines.append("  no local changes")
     if info["stashes"]:
@@ -334,6 +596,65 @@ def cmd_restore_preview(args):
     return 0
 
 
+def cmd_push_check(args):
+    """Exit 0 and print the one push command to run, or refuse with the reason. Never exit 0 on doubt."""
+    try:
+        return _push_check(args)
+    except RepoSyncError as e:
+        print(f"REFUSED: {e}")
+        return 4
+
+
+def _push_check(args):
+    repo = repo_root(args.repo)
+    info = sync_state(repo)
+    if info["operation_in_progress"]:
+        print(f"REFUSED: a {info['operation_in_progress']} is in progress")
+        return 4
+    out = outgoing(repo, info["branch"], fetch=not args.no_fetch)
+    if out["status"] != "ok":
+        print(f"REFUSED: {out['error']}. The outgoing history could not be inspected, so it is not pushed.")
+        return 4
+    if out["protected"]:
+        print(f"REFUSED: {len(out['protected'])} protected change(s) in the {out['commits']} commit(s) "
+              f"for {out['destination']}; route them to the change workflow (KSA-367):")
+        for o in out["protected"]:
+            src = f" from {o['from']}" if o["from"] else ""
+            print(f"  {o['commit']} {o['status']} {o['path']}{src}")
+            for r in o["reasons"]:
+                print(f"    why: {r}")
+        return 3
+    if not out["commits"]:
+        print(f"NOTHING TO PUSH: {out['destination']} already has every commit")
+        return 0
+    print(f"SAFE: {out['commits']} commit(s) for {out['destination']}, none touching a protected path.")
+    print(f"PUSH WITH: {out['command']}")
+    return 0
+
+
+def cmd_verify_commit(args):
+    """HEAD must change exactly a subset of PATHS and no protected path."""
+    repo = repo_root(args.repo)
+    rules = load_protected(repo)
+    proc = git(repo, "diff-tree", "-r", "--no-renames", "--name-only", "--no-commit-id", "-z", "--root",
+               "HEAD", check=False)
+    if proc.returncode != 0:
+        print(f"NOT VERIFIED: HEAD could not be read: {proc.stderr.strip()}")
+        return 4
+    changed = {p for p in proc.stdout.split("\0") if p}
+    extra = sorted(changed - set(args.paths))
+    protected = protected_reasons(rules, *sorted(changed))
+    if extra or protected:
+        if extra:
+            print("NOT VERIFIED: HEAD also changes " + ", ".join(extra))
+        for r in protected:
+            print(f"NOT VERIFIED: HEAD changes a protected path: {r}")
+        print("Do not push this repository from this skill. Nothing was undone: report it to the user.")
+        return 3
+    print(f"VERIFIED: HEAD changes only {', '.join(sorted(changed))}")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="repo-sync", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -352,6 +673,14 @@ def main(argv=None):
     r.add_argument("repo")
     r.add_argument("paths", nargs="+")
     r.set_defaults(func=cmd_restore_preview)
+    pc = sub.add_parser("push-check", help="refuse or name the exact push (KSA-367)")
+    pc.add_argument("repo")
+    pc.add_argument("--no-fetch", action="store_true", help="do not refresh the destination ref first")
+    pc.set_defaults(func=cmd_push_check)
+    vc = sub.add_parser("verify-commit", help="HEAD changes only these paths, none protected")
+    vc.add_argument("repo")
+    vc.add_argument("paths", nargs="+")
+    vc.set_defaults(func=cmd_verify_commit)
     args = p.parse_args(argv)
     try:
         return args.func(args)

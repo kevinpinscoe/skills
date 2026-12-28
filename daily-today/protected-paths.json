@@ -1,0 +1,65 @@
+{
+  "_comment": [
+    "Security-sensitive paths for daily-today (KSA-367). A local change or an outgoing commit that",
+    "touches one is PROTECTED: the skill never offers commit-and-push, restore or rebase for it, never",
+    "pushes it, and routes it to the change workflow (a ticket, a worktree, a reviewed PR).",
+    "Patterns: '*' matches within one path segment, '**/' any number of directories. A pattern",
+    "with no '/' matches the file name at any depth. 'repos' entries apply to the repository",
+    "whose origin URL ends in the key (scheme, host, port and '.git' ignored); 'global' to every",
+    "repository. Paths only, never content: this file is public."
+  ],
+  "global": [
+    {"pattern": ".gitconfig", "reason": "a git configuration file: it can set credential helpers or URL rewrites"},
+    {"pattern": "*.gitconfig", "reason": "a git configuration file: it can set credential helpers or URL rewrites"},
+    {"pattern": "**/git/config", "reason": "an XDG git configuration file: it can set credential helpers"},
+    {"pattern": ".git-credentials", "reason": "git's plaintext credential store"},
+    {"pattern": ".netrc", "reason": "a plaintext credential file read by git and curl"},
+    {"pattern": "*credential-helper*", "reason": "a git credential helper"},
+    {"pattern": "git-credential-*", "reason": "a git credential helper"},
+    {"pattern": "**/gh/hosts.yml", "reason": "GitHub CLI authentication configuration"},
+    {"pattern": "**/gh/config.yml", "reason": "GitHub CLI configuration (git_protocol)"},
+    {"pattern": "storing-secrets.md", "reason": "the secrets and credential policy"},
+    {"pattern": "CREDENTIAL-MAP.md", "reason": "the credential inventory"}
+  ],
+  "repos": {
+    "kevinpinscoe/skills": [
+      {"pattern": "daily-today/protected-paths.json", "reason": "the protected-path rules themselves (KSA-367)"}
+    ],
+    "kevinpinscoe/dotfiles": [
+      {"pattern": "git/**", "reason": "the managed cross-host git and credential-helper configuration (KSA-279, KSA-354)"},
+      {"pattern": "gh/**", "reason": "GitHub CLI configuration"}
+    ],
+    "kinscoe/private-tools": [
+      {"pattern": "gh", "reason": "the gh wrapper that keeps agents off Kevin's GitHub login (KSA-174, KSA-353)"},
+      {"pattern": "find-cred", "reason": "a credential lookup tool"},
+      {"pattern": "generate-home-openbao-root-token.sh", "reason": "an OpenBao root-token tool"},
+      {"pattern": "parzival*", "reason": "a credential broker wrapper"},
+      {"pattern": "with-credentials*", "reason": "a credential broker wrapper"}
+    ],
+    "kinscoe/work-mac-bin-directory": [
+      {"pattern": "with-credentials*", "reason": "a credential broker wrapper"},
+      {"pattern": "*-credential*", "reason": "a credential helper or check"},
+      {"pattern": "audit-agent-credential-paths.sh", "reason": "the agent credential-path and GitHub policy audit (KSA-367)"},
+      {"pattern": "work-ai-token.sh", "reason": "the Mac-local Work AI token tool"}
+    ],
+    "kinscoe/parzival-k-fed-config": [
+      {"pattern": "**", "reason": "the Parzival credential-broker configuration (KSA-279)"}
+    ],
+    "kinscoe/secrets-management": [
+      {"pattern": "**", "reason": "the secrets inventory and migration tracking"}
+    ],
+    "kinscoe/vanco-ai-directives": [
+      {"pattern": "**/*secret*", "reason": "a credential policy directive"},
+      {"pattern": "**/*credential*", "reason": "a credential policy directive"},
+      {"pattern": "when-in-work-context.md", "reason": "the work-context policy, including GitHub credential rules"}
+    ],
+    "kinscoe/ai": [
+      {"pattern": "directives/**/*secret*", "reason": "a credential policy directive"},
+      {"pattern": "directives/**/*credential*", "reason": "a credential policy directive"},
+      {"pattern": "directives/when-in-work-context.md", "reason": "the work-context policy, including GitHub credential rules"}
+    ],
+    "kinscoe/vanco-work-environment": [
+      {"pattern": "how-to-access-k-fed-tools-from-work-environments.md", "reason": "the credential access exceptions for work hosts"}
+    ]
+  }
+}
