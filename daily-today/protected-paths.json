@@ -22,6 +22,9 @@
     {"pattern": "CREDENTIAL-MAP.md", "reason": "the credential inventory"}
   ],
   "repos": {
+    "kevinpinscoe/skills": [
+      {"pattern": "daily-today/protected-paths.json", "reason": "the protected-path rules themselves (KSA-367)"}
+    ],
     "kevinpinscoe/dotfiles": [
       {"pattern": "git/**", "reason": "the managed cross-host git and credential-helper configuration (KSA-279, KSA-354)"},
       {"pattern": "gh/**", "reason": "GitHub CLI configuration"}

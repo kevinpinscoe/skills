@@ -59,11 +59,12 @@ class ProtectedPaths(unittest.TestCase):
 
     def make(self, owner_repo, files):
         """A clone of a bare 'remotes/<owner>/<repo>.git', so origin names that repository."""
-        bare = self.root / "remotes" / f"{owner_repo}.git"
+        n = len(list(self.root.glob("work/*")))  # several repositories in one test
+        bare = self.root / f"remotes{n or ''}" / f"{owner_repo}.git"
         bare.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True,
                        env=dict(os.environ, **GIT_ENV))
-        work = self.root / "work" / owner_repo.replace("/", "_")
+        work = self.root / "work" / (owner_repo.replace("/", "_") + (f"-{n}" if n else ""))
         work.mkdir(parents=True)
         git(work, "init", "-q", "-b", "main")
         for rel, text in files.items():
@@ -176,7 +177,8 @@ class ProtectedPaths(unittest.TestCase):
         self.assertFalse(info["dirty"])
         self.assertEqual([(o["status"], o["path"]) for o in info["outgoing_protected"]],
                          [("M", "git/.gitconfig")])
-        self.assertIn("PROTECTED OUTGOING: an unpushed commit changes git/.gitconfig",
+        self.assertRegex(repo_sync.render(info), r"PROTECTED OUTGOING: unpushed commit [0-9a-f]{12} changes git/.gitconfig")
+        self.assertIn("do not push this repository",
                       repo_sync.render(info))
 
     def test_outgoing_protected_rename_names_both_paths(self):
@@ -194,6 +196,185 @@ class ProtectedPaths(unittest.TestCase):
         info = self.classify(repo)
         self.assertEqual(info["state"], "ahead")
         self.assertEqual(info["outgoing_protected"], [])
+
+    # --- outgoing history, commit by commit (review of PR #70) ------------------------------
+    def push_check(self, repo, *extra):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = repo_sync.main(["push-check", str(repo), *extra])
+        return rc, buf.getvalue()
+
+    def test_protected_commit_then_revert_still_blocks(self):
+        repo = self.dotfiles()
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "commit", "-qam", "accidental")
+        git(repo, "revert", "--no-edit", "HEAD")
+        self.assertEqual(git(repo, "diff", "--name-only", "@{u}", "HEAD"), "")  # net diff is empty
+        info = self.classify(repo)
+        self.assertEqual(len(info["outgoing_protected"]), 2)
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 3)
+        self.assertIn("REFUSED: 2 protected change(s) in the 2 commit(s)", out)
+
+    def test_merge_resolution_touching_a_protected_path_blocks(self):
+        repo = self.dotfiles()
+        git(repo, "checkout", "-q", "-b", "side")
+        (repo / "README.md").write_text("side\n")
+        git(repo, "commit", "-qam", "side")
+        git(repo, "checkout", "-q", "main")
+        (repo / "tmux/.tmux.conf").write_text("main\n")
+        git(repo, "commit", "-qam", "main")
+        git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)  # an "evil" merge: changed against both parents
+        git(repo, "add", "git/.gitconfig")
+        git(repo, "commit", "-qm", "merge")
+        out = self.classify(repo)["outgoing_protected"]
+        self.assertEqual([o["path"] for o in out], ["git/.gitconfig"])
+        self.assertEqual(self.push_check(repo, "--no-fetch")[0], 3)
+
+    def test_merge_of_already_pushed_protected_history_does_not_block(self):
+        repo = self.dotfiles()
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", git(repo, "remote", "get-url", "origin").strip(), str(other)],
+                       check=True, env=dict(os.environ, **GIT_ENV))
+        (other / "git/.gitconfig").write_text(MANAGED + "# reviewed upstream change\n")
+        git(other, "commit", "-qam", "reviewed")
+        git(other, "push", "-q")
+        (repo / "README.md").write_text("local\n")
+        git(repo, "commit", "-qam", "local")
+        git(repo, "fetch", "-q")
+        git(repo, "merge", "-q", "--no-edit", "@{u}")
+        self.assertEqual(self.classify(repo)["outgoing_protected"], [])
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PUSH WITH: git push origin refs/heads/main:refs/heads/main", out)
+
+    def test_failed_history_inspection_refuses_the_push(self):
+        repo = self.dotfiles()
+        (repo / "README.md").write_text("x\n")
+        git(repo, "commit", "-qam", "ordinary")
+        real = repo_sync.git
+
+        def broken(r, *args, **kw):
+            if args and args[0] == "diff-tree":
+                return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
+            return real(r, *args, **kw)
+        with unittest.mock.patch.object(repo_sync, "git", broken):
+            info = self.classify(repo)
+            rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(info["outgoing"]["status"], "failed")
+        self.assertIn("OUTGOING NOT INSPECTED", repo_sync.render(info))
+        self.assertEqual(rc, 4)
+        self.assertIn("could not be inspected, so it is not pushed", out)
+
+    def test_undeterminable_destination_refuses_the_push(self):
+        for setup in (("config", "push.default", "matching"),
+                      ("config", "remote.origin.push", "refs/heads/*:refs/heads/*"),
+                      ("branch", "--unset-upstream")):
+            with self.subTest(setup=setup):
+                repo = self.dotfiles()
+                (repo / "README.md").write_text("x\n")
+                git(repo, "commit", "-qam", "ordinary")
+                git(repo, *setup)
+                rc, out = self.push_check(repo, "--no-fetch")
+                self.assertEqual(rc, 4, out)
+                self.assertIn("REFUSED:", out)
+
+    def test_push_check_uses_the_real_push_destination(self):
+        repo = self.dotfiles()
+        bare2 = self.root / "remotes" / "backup.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare2)], check=True)
+        git(repo, "remote", "add", "backup", str(bare2))
+        git(repo, "push", "-q", "backup", "main")
+        git(repo, "config", "branch.main.pushRemote", "backup")
+        git(repo, "fetch", "-q", "backup")
+        (repo / "tmux/.tmux.conf").write_text("x\n")
+        git(repo, "commit", "-qam", "ordinary")
+        rc, out = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("for backup/main", out)
+        self.assertIn("PUSH WITH: git push backup refs/heads/main:refs/heads/main", out)
+
+    def test_push_check_refreshes_a_rewound_destination(self):
+        repo = self.dotfiles()
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "commit", "-qam", "accidental")
+        git(repo, "push", "-q")                       # it got out once, by another route
+        bare = Path(git(repo, "remote", "get-url", "origin").strip())
+        subprocess.run(["git", "-C", str(bare), "update-ref", "refs/heads/main", "HEAD~1"], check=True)
+        (repo / "README.md").write_text("later\n")
+        git(repo, "commit", "-qam", "ordinary")
+        self.assertEqual(self.push_check(repo, "--no-fetch")[0], 0)   # the stale ref hides it
+        rc, out = self.push_check(repo)                               # refreshed: it would go again
+        self.assertEqual(rc, 3, out)
+
+    # --- committing beside an already-staged protected file --------------------------------
+    def test_ordinary_commit_never_takes_a_staged_protected_file(self):
+        repo = self.dotfiles()
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "add", "git/.gitconfig")
+        (repo / "tmux/.tmux.conf").write_text("set -g mouse off\n")
+        info = self.classify(repo)
+        self.assertEqual(info["staged_protected"], ["git/.gitconfig"])
+        self.assertIn("STAGED PROTECTED: git/.gitconfig", repo_sync.render(info))
+        # the skill's procedure: add the path, commit --only that path, verify
+        git(repo, "add", "--", "tmux/.tmux.conf")
+        git(repo, "commit", "-q", "--only", "-m", "tmux", "--", "tmux/.tmux.conf")
+        self.assertEqual(git(repo, "show", "--name-only", "--format=", "HEAD").split(), ["tmux/.tmux.conf"])
+        self.assertEqual(git(repo, "diff", "--cached", "--name-only").split(), ["git/.gitconfig"])
+        self.assertEqual((repo / "git/.gitconfig").read_text(), SETUP_GIT)  # untouched, still staged
+        self.assertEqual(repo_sync.main(["verify-commit", str(repo), "tmux/.tmux.conf"]), 0)
+        rc, _ = self.push_check(repo, "--no-fetch")
+        self.assertEqual(rc, 0)
+
+    def test_a_plain_commit_that_swept_it_in_is_caught(self):
+        repo = self.dotfiles()
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "add", "git/.gitconfig")
+        (repo / "README.md").write_text("x\n")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-qm", "oops")                 # without --only
+        self.assertEqual(repo_sync.main(["verify-commit", str(repo), "README.md"]), 3)
+        self.assertEqual(self.push_check(repo, "--no-fetch")[0], 3)
+
+    def test_commit_only_handles_a_deletion_beside_staged_protected(self):
+        repo = self.dotfiles()
+        (repo / "git/.gitconfig").write_text(SETUP_GIT)
+        git(repo, "add", "git/.gitconfig")
+        (repo / "README.md").unlink()
+        git(repo, "commit", "-q", "--only", "-m", "drop readme", "--", "README.md")
+        self.assertEqual(git(repo, "show", "--name-status", "--format=", "HEAD").split(), ["D", "README.md"])
+        self.assertEqual(git(repo, "diff", "--cached", "--name-only").split(), ["git/.gitconfig"])
+
+    # --- the rules file -------------------------------------------------------------------
+    def test_invalid_rules_fail_closed(self):
+        repo = self.dotfiles()
+        bad = self.root / "bad.json"
+        for text in ("", "[]", '{"global": []}', '{"global": [], "repos": {}}',
+                     '{"global": [{"pattern": "x"}], "repos": {}}',
+                     '{"global": [{"pattern": "x", "reason": ""}], "repos": {}}',
+                     '{"global": [{"pattern": "x", "reason": "r", "extra": 1}], "repos": {}}',
+                     '{"global": [{"pattern": "/abs", "reason": "r"}], "repos": {}}',
+                     '{"global": [{"pattern": "x", "reason": "r"}], "repos": {"a/b": "x"}}',
+                     '{"global": [{"pattern": "x", "reason": "r"}], "repos": {}, "typo": 1}'):
+            with self.subTest(text=text):
+                bad.write_text(text)
+                with unittest.mock.patch.dict(os.environ, {"REPO_SYNC_PROTECTED": str(bad)}):
+                    with self.assertRaises(repo_sync.RepoSyncError) as cm:
+                        self.classify(repo)
+                    self.assertIn("treat every change as protected", str(cm.exception))
+                    rc, out = self.push_check(repo, "--no-fetch")
+                    self.assertEqual(rc, 4, out)
+
+    def test_the_rules_file_itself_is_protected(self):
+        repo = self.make("kevinpinscoe/skills", {"daily-today/protected-paths.json": "{}\n",
+                                                 "daily-today/SKILL.md": "x\n"})
+        (repo / "daily-today/protected-paths.json").write_text('{"global": []}\n')
+        (repo / "daily-today/SKILL.md").write_text("y\n")
+        info = self.classify(repo)
+        self.assertTrue(self.change(info, "daily-today/protected-paths.json")["protected"])
+        self.assertFalse(self.change(info, "daily-today/SKILL.md")["protected"])
 
     # --- scope ---------------------------------------------------------------------------
     def test_global_patterns_apply_to_any_repository(self):
