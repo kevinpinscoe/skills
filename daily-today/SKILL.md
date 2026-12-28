@@ -232,6 +232,16 @@ disable-model-invocation: true
      and skip it rather than working around it.
    - It lists an untracked `CHECKPOINT.md` as ignored and counts existing stashes; report the
      stash count, and never create, apply, pop or drop a stash (see the Notes).
+   - **Protected changes (KSA-367).** classify marks a local change `[PROTECTED: …]`, with a
+     `why:` line per path, when it touches a security-sensitive path listed in
+     `daily-today/protected-paths.json`: git configuration and credential helpers (the managed
+     `~/.dotfiles/git/` tree above all), GitHub CLI auth configuration, agent credential
+     wrappers (the `gh` wrapper, Parzival config, `with-credentials`), and security and
+     credential policy files. It prints `PROTECTED OUTGOING:` when an unpushed commit touches
+     one. Detection covers staged and unstaged changes, additions, deletions and renames (both
+     names), and outgoing commits. If classify fails because the list cannot be read, treat
+     every change in that repo as protected. Handle these as step 6b says, then go on with the
+     repo's other changes and the other repos.
    - Stage only the paths of the change being handled. Never use `git add -A` or `git add .`.
 
 4a. **Repos in `~/Projects/public/` — DO NOT assume they are forks.**
@@ -315,7 +325,7 @@ disable-model-invocation: true
      - **skip**: leave the repo as it is and report it.
 
 6. **Local changes — one prompt per change.** For each change in the classify list, in order,
-   ask exactly:
+   ask exactly (a change marked PROTECTED gets step 6b's prompt instead):
 
    ```text
    Local change <n> (<what it is>): commit-and-push, restore, view diff, rebase or skip
@@ -347,12 +357,45 @@ disable-model-invocation: true
 6a. **Push** — once every change in the repo has an answer:
    - Check whether the push remote is `no_push`: `git remote get-url --push origin 2>/dev/null`.
      If it is, skip the push, note the repo in the final report (step 12) and move on.
+   - **Before any push, run `repo-sync classify <repo> --no-fetch` again.** If it prints
+     `PROTECTED OUTGOING:`, do not push the repo from this skill, not even when the user asks or
+     the commit predates this run: report it, with the paths and `why:` lines, as needing the
+     change workflow (step 6b), and move on. This also catches a protected change committed
+     some other way.
    - Commits made in this run for commit-and-push or rebase are pushed with `git push`; the
      user's choice was the approval. Local commits that already existed before this run are
      pushed only after asking.
    - If the push is rejected as non-fast-forward, run `git fetch`, show the incoming commits
      and `git diff --stat HEAD...@{u}`, and ask `Remote changes: merge, rebase, view diff or
      skip` exactly as in step 5; then push again.
+
+6b. **Protected changes (KSA-367)** — a change classify marks `[PROTECTED: …]`:
+   - **Say why before asking:** the repository, each path, and its `why:` reason. For the
+     managed `~/.dotfiles/git/.gitconfig`, add that a tool such as `gh auth setup-git` can
+     rewrite it, as on 2026-12-23. That change replaced the managed GitHub credential helper
+     and was nearly committed by this skill on 2026-12-28.
+   - Ask exactly:
+
+     ```text
+     Protected change <n> (<repo>: <paths>): view diff, route to change workflow or skip
+     ```
+
+   - **Never offer or take commit-and-push, restore or rebase** for it, even if the user names
+     one: a protected change is reviewed and authorized separately, in a ticket with a worktree
+     and a reviewed PR, or restored deliberately in that ticket. **Never restore, discard,
+     check out or stash it automatically**, even when it looks accidental: the working copy may
+     be the only evidence of what changed it.
+   - **view diff**: as in step 6 (a `~/tmp` script for another terminal), then ask again.
+   - **route to change workflow**: leave the change exactly as it is, and record it for the
+     final report as needing a ticket, with the repo, paths and reasons. The skill does not
+     open the ticket or the worktree itself. On work-macbook, suggest also running
+     `~/bin/audit-agent-credential-paths.sh --check-github-policy` when the path is git or gh
+     configuration.
+   - **skip**: leave it as it is; it is listed in the final report as a protected change left
+     in place.
+   - Then go on with the repo's other changes (step 6). An ordinary change in the same repo
+     can still be committed and pushed, staged by its own paths only, as long as no outgoing
+     commit is protected (step 6a). Then continue with the other repos and the TODO walk.
 
 7. **Resolve conflicts** — for a merge or a rebase that stops on conflicts:
    - List the conflicted files with `git status --short`. Offer `repo-sync view-diff <repo>
@@ -443,6 +486,7 @@ disable-model-invocation: true
     - Repos on a non-default branch: whether switched, kept, or skipped; and whether any branches were deleted
     - Pre-sync TODO entries run in step 2b, and their results
     - Repos held by a pre-sync TODO entry, and why (entry skipped, failed, or its stop condition fired)
+    - Protected changes and protected outgoing commits (KSA-367): repo, paths, reasons, and the choice made (routed to the change workflow, or skipped); none was committed, pushed or restored
     - TODO items completed and removed
     - TODO items skipped and left in place
 
@@ -458,6 +502,9 @@ disable-model-invocation: true
   recommendation, before anything was committed.
 - Nothing was committed, restored, rebased or pushed without the user's choice, no tracked file
   was deleted from the remote without confirmation of that path, and `git stash` was never used.
+- No change or outgoing commit marked PROTECTED was committed, pushed, restored, rebased or
+  stashed by the skill; each was explained with its repo, paths and reasons, and was
+  routed to the change workflow or skipped, while other repos and ordinary changes went on.
 - No divergent branches were merged or rebased before the user saw the summary and chose.
 - Merge conflict resolutions were committed after approval.
 - Every repo on a non-default branch was reported with its current branch, default branch, and outstanding commit delta; uncommitted work and open PRs were surfaced before any branch action; the user chose the outcome and no branch was deleted without explicit approval.
@@ -487,6 +534,13 @@ disable-model-invocation: true
 - **Never stash (AI-97).** Stashes get lost. The skill never creates, applies, pops or drops a
   stash and never uses `--autostash`; where Git needs a clean tree, the local changes are
   answered first. Existing stash entries are only reported (`git stash list` reads them).
+- **Protected paths (KSA-367).** `daily-today/protected-paths.json` lists the security-
+  sensitive paths (paths only, never content; this repository is public): global patterns
+  for every repo, plus per-repository rules keyed by the `owner/repo` of its origin URL.
+  Add a path there, never an exception in the procedure. classify reads it on every run and
+  fails, instead of protecting nothing, when it cannot. The 2026-12-23 `gh auth setup-git`
+  overwrite of `~/.dotfiles/git/.gitconfig` is why it exists. Tests:
+  `daily-today/tests/test_protected_paths.py`.
 - **`repo-sync` is read-only.** It never changes the working tree, index, branches or stashes;
   `classify` only fetches, and `view-diff` only writes its script under `~/tmp`. All changes are
   made by the skill's own Git commands after the user chooses. Its tests are
