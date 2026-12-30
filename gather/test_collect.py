@@ -279,7 +279,7 @@ class CredentialTests(Base):
         self.assert_excluded(res, opened, [p1, p2])
         self.assertEqual(collect.credential_category("/Volumes/parzival 1/x"), "Parzival credential directory")
         self.assertEqual(collect.credential_category("/usr/local/etc/bao-breakglass/openbao-breakglass.secret-id"),
-                         "AppRole SecretID")
+                         "break-glass SecretID")
 
     def test_home_from_the_user_database_counts_too(self):
         import pwd
@@ -655,6 +655,61 @@ class ArchiveTests(RunBase):
                 self.assertIn(why, res["required"][-1]["reason"])
         self.export_text = "# KTA-1, which mentions AI-229\n"
         self.assertIn("not an export of AI-229", self.go()[1]["required"][0]["reason"])
+
+    def test_a_diff_touching_a_credential_file_is_never_collected(self):  # KTA-149
+        def one(old, new, extra=b""):
+            return (b"diff --git %s %s\n%sindex 1111111..2222222 100644\n--- %s\n+++ %s\n@@ -1 +1,2 @@\n-x\n"
+                    b"+" % (old, new, extra, old if old != b"a/dev/null" else b"/dev/null",
+                            new if new != b"b/dev/null" else b"/dev/null") + SYNTHETIC.strip() + b"\n+y\n")
+        cases = (
+            ("added", one(b"a/.env", b"b/.env").replace(b"--- a/.env", b"--- /dev/null"), ".env"),
+            ("modified", one(b"a/deploy/.netrc", b"b/deploy/.netrc"), "deploy/.netrc"),
+            ("deleted", one(b"a/certs/site.key", b"b/certs/site.key").replace(b"+++ b/certs/site.key", b"+++ /dev/null"),
+             "certs/site.key"),
+            ("renamed", b"diff --git a/.aws/credentials b/notes.txt\nsimilarity index 90%\nrename from .aws/credentials\n"
+                        b"rename to notes.txt\n", ".aws/credentials"),
+            ("template", one(b"a/.env.example", b"b/.env.example"), ".env.example"),
+            ("quoted", one(b'"a/sp ace/.NETRC"', b'"b/sp ace/.NETRC"'), "sp ace/.NETRC"),
+            ("octal", one(b'"a/caf\\303\\251/id_rsa"', b'"b/caf\\303\\251/id_rsa"'), "caf\u00e9/id_rsa"),
+        )
+        self.pr(GH + "1", files=1)
+        for what, data, path in cases:
+            with self.subTest(what):
+                self.diffs[GH + "1"] = diff_of(1) + data
+                rc, res, _ = self.go("--created", GH + "1")
+                self.assertEqual((rc, res["status"]), (3, "INCOMPLETE"))
+                self.assertNotIn("github.com+o+r+pr1-full.diff", res["members"])
+                reason = res["required"][-1]["reason"]
+                self.assertIn("protected credential file", reason)
+                self.assertIn(path, reason)
+                got = self.members(res)
+                self.assertFalse([n for n, b in got.items() if SYNTHETIC.strip() in b], "no content anywhere")
+                self.assertNotIn(SYNTHETIC.strip().decode(), json.dumps(res))
+        self.diffs[GH + "1"] = diff_of(1)
+        self.assertEqual(self.go("--created", GH + "1")[1]["status"], "COMPLETE", "an ordinary diff is kept")
+
+    def test_rules_equal_private_tools_table_and_shared_cases(self):  # KTA-149
+        table = os.path.expanduser("~/private-tools/gather-go/internal/gather/credential_paths.json")
+        for cand in (os.environ.get("KTA149_CREDENTIAL_TABLE"), table):
+            if cand and os.path.exists(cand):
+                with open(cand) as fh:
+                    want = json.load(fh)
+                want.pop("_comment", None)
+                if "template_suffixes" in want:  # the installed private-tools may predate KTA-149's table
+                    self.assertEqual(collect.CREDENTIAL_RULES, want, cand)
+                break
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "credential_path_cases.tsv")
+        n = 0
+        with open(here) as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line or line.startswith("#"):
+                    continue
+                path, isdir, want = line.split("\t")
+                with self.subTest(path=path):
+                    self.assertEqual(collect.path_credential_category(path, isdir == "1"), None if want == "-" else want)
+                n += 1
+        self.assertGreaterEqual(n, 40)
 
     def test_nothing_presented_is_still_complete(self):
         os.unlink(self.a)

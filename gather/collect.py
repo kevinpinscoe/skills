@@ -89,49 +89,120 @@ def home():
 
 # --- credential files (KTA-149) ------------------------------------------------------------
 # Decided from the path alone, before anything opens the file: the path as shown, made absolute,
-# and what it resolves to, compared without regard to case (macOS file systems ignore it). A hard
-# link to one of the known files in HOME is caught by its device and inode. Keep this table the
-# same as gather's (private-tools gather-go/internal/gather/credentials.go).
-CREDENTIAL_HOME_TREES = {  # everything under these, relative to HOME
-    ".ssh": "SSH keys and configuration", ".gnupg": "GnuPG keyring", ".secrets": "~/.secrets store",
-    ".aws": "AWS credentials", ".azure": "Azure credentials", ".config/gcloud": "gcloud credentials",
-    ".kube": "Kubernetes credentials", ".docker": "Docker credentials", ".config/gh": "GitHub CLI login",
-    ".config/hub": "GitHub hub login", ".config/op": "1Password CLI", ".op": "1Password CLI",
-    ".password-store": "pass store", "library/keychains": "macOS keychains",
-    ".local/share/keyrings": "keyring", ".terraform.d": "Terraform credentials",
-    ".config/rclone": "rclone credentials",
+# and what it resolves to, compared by path component without regard to case. A hard link to one of
+# the known files in HOME is caught by its device and inode. CREDENTIAL_RULES is a copy of the one
+# table in private-tools, gather-go/internal/gather/credential_paths.json, which gather, prr, prgather
+# and prdiff read; test_collect.py checks that the two are equal and runs the same case file.
+# Path rules are a preventative safeguard: they do not find secrets inside ordinary source files.
+CREDENTIAL_RULES = {
+ "dir_patterns": [
+  [
+   "^parzival-[a-z0-9]+$",
+   "Parzival credential directory"
+  ]
+ ],
+ "files": {
+  ".config/git/credentials": "Git credential store",
+  ".environment/.vault-token": "OpenBao token"
+ },
+ "known_in_home": [
+  ".netrc",
+  ".git-credentials",
+  ".pgpass",
+  ".vault-token",
+  ".bao",
+  ".environment/.vault-token",
+  ".config/gh/hosts.yml",
+  ".aws/credentials",
+  ".docker/config.json",
+  ".kube/config",
+  ".npmrc",
+  ".ssh/id_ed25519",
+  ".ssh/id_rsa",
+  ".ssh/id_ecdsa"
+ ],
+ "name_patterns": [
+  [
+   "^\\.env\\..+$",
+   "environment secrets file"
+  ],
+  [
+   "^id_[a-z0-9]+$",
+   "SSH private key"
+  ]
+ ],
+ "names": {
+  ".bao": "OpenBao token helper",
+  ".boto": "boto credentials",
+  ".env": "environment secrets file",
+  ".git-credentials": "Git credential store",
+  ".my.cnf": "MySQL credentials",
+  ".netrc": "netrc credentials",
+  ".npmrc": "npm credentials",
+  ".pgpass": "PostgreSQL credentials",
+  ".pypirc": "PyPI credentials",
+  ".s3cfg": "S3 credentials",
+  ".vault-token": "OpenBao token",
+  "_netrc": "netrc credentials",
+  "credentials.tfrc.json": "Terraform credentials"
+ },
+ "roots": {
+  "/usr/local/etc/bao-breakglass": "break-glass SecretID",
+  "/volumes/parzival": "Parzival credential directory"
+ },
+ "suffixes": {
+  ".1pif": "1Password export",
+  ".1pux": "1Password export",
+  ".jks": "key store",
+  ".kdbx": "password database",
+  ".key": "private key",
+  ".keychain": "macOS keychain",
+  ".keychain-db": "macOS keychain",
+  ".keystore": "key store",
+  ".p12": "key store",
+  ".pem": "key or certificate",
+  ".pfx": "key store",
+  ".ppk": "private key",
+  ".secret": "secret file",
+  ".secret-id": "AppRole SecretID",
+  ".tfstate": "Terraform state",
+  ".tfstate.backup": "Terraform state"
+ },
+ "template_suffixes": [
+  ".example",
+  ".sample",
+  ".template",
+  ".tmpl",
+  ".dist",
+  ".bak",
+  ".orig",
+  ".old"
+ ],
+ "trees": {
+  ".aws": "AWS credentials",
+  ".azure": "Azure credentials",
+  ".config/gcloud": "gcloud credentials",
+  ".config/gh": "GitHub CLI login",
+  ".config/hub": "GitHub hub login",
+  ".config/op": "1Password CLI",
+  ".config/rclone": "rclone credentials",
+  ".docker": "Docker credentials",
+  ".gnupg": "GnuPG keyring",
+  ".kube": "Kubernetes credentials",
+  ".local/share/keyrings": "keyring",
+  ".op": "1Password CLI",
+  ".password-store": "pass store",
+  ".secrets": "~/.secrets store",
+  ".ssh": "SSH keys and configuration",
+  ".terraform.d": "Terraform credentials",
+  "library/keychains": "macOS keychains"
+ }
 }
-CREDENTIAL_HOME_FILES = {  # these files, relative to HOME
-    ".bao": "OpenBao token helper", ".environment/.vault-token": "OpenBao token",
-    ".config/git/credentials": "Git credential store", ".s3cfg": "S3 credentials",
-    ".boto": "boto credentials", ".my.cnf": "MySQL credentials",
-}
-CREDENTIAL_NAMES = {  # a file with this name anywhere
-    ".netrc": "netrc credentials", "_netrc": "netrc credentials",
-    ".git-credentials": "Git credential store", ".pgpass": "PostgreSQL credentials",
-    ".vault-token": "OpenBao token", ".npmrc": "npm credentials", ".pypirc": "PyPI credentials",
-    "credentials.tfrc.json": "Terraform credentials", ".env": "environment secrets file",
-}
-CREDENTIAL_SUFFIXES = {  # a file name ending in this, anywhere
-    ".pem": "key or certificate", ".key": "private key", ".p12": "key store", ".pfx": "key store",
-    ".jks": "key store", ".keystore": "key store", ".ppk": "private key", ".kdbx": "password database",
-    ".keychain": "macOS keychain", ".keychain-db": "macOS keychain", ".1pux": "1Password export",
-    ".1pif": "1Password export", ".secret": "secret file", ".secret-id": "AppRole SecretID",
-    ".tfstate": "Terraform state", ".tfstate.backup": "Terraform state",
-}
-CREDENTIAL_PATTERNS = (  # whole file name, anywhere
-    (re.compile(r"\.env\..+"), "environment secrets file"),
-    (re.compile(r"id_[a-z0-9]+"), "SSH private key"),
-)
-CREDENTIAL_ROOTS = {"/usr/local/etc/bao-breakglass": "break-glass SecretID"}
-PARZIVAL_DIR = re.compile(r"parzival-[a-z0-9]+")  # a Parzival RAM disk or render directory
-
-
-CREDENTIAL_KNOWN = (  # files in HOME whose hard links are caught by device and inode
-    ".netrc", ".git-credentials", ".pgpass", ".vault-token", ".bao", ".environment/.vault-token",
-    ".config/gh/hosts.yml", ".aws/credentials", ".docker/config.json", ".kube/config", ".npmrc",
-    ".ssh/id_ed25519", ".ssh/id_rsa", ".ssh/id_ecdsa",
-)
+_CRED_TREES = sorted(((tuple(k.split("/")), v) for k, v in CREDENTIAL_RULES["trees"].items()),
+                     key=lambda t: -len(t[0]))
+_CRED_FILES = [(tuple(k.split("/")), v) for k, v in CREDENTIAL_RULES["files"].items()]
+_CRED_NAME_RES = [(re.compile(p), why) for p, why in CREDENTIAL_RULES["name_patterns"]]
+_CRED_DIR_RES = [(re.compile(p), why) for p, why in CREDENTIAL_RULES["dir_patterns"]]
 
 
 def credential_homes():
@@ -145,43 +216,58 @@ def credential_homes():
     return [h for h in dict.fromkeys(homes) if h and h != "/"]
 
 
+def path_credential_category(path, is_dir=False):
+    """The credential category of a path from its text alone (absolute, or relative to a repository
+    or a home directory), or None. Never touches the file system."""
+    low = path.replace(os.sep, "/").lower()
+    for root, why in CREDENTIAL_RULES["roots"].items():
+        if under(low, root) or (low.startswith(root) and "/" in low[len(root):]):
+            return why
+    parts = [c for c in low.split("/") if c not in ("", ".")]
+    if not parts:
+        return None
+    for seq, why in _CRED_TREES:
+        n = len(seq)
+        for i in range(len(parts) - n + 1):
+            if tuple(parts[i:i + n]) == seq and (is_dir or i + n < len(parts)):
+                return why
+    for c in (parts if is_dir else parts[:-1]):
+        for rx, why in _CRED_DIR_RES:
+            if rx.search(c):
+                return why
+    if is_dir:
+        return None
+    for seq, why in _CRED_FILES:
+        if len(parts) >= len(seq) and tuple(parts[-len(seq):]) == seq:
+            return why
+    name = parts[-1]
+    names = [name] + [name[:-len(t)] for t in CREDENTIAL_RULES["template_suffixes"]
+                      if name.endswith(t) and len(name) > len(t)]
+    for n in names:
+        if n in CREDENTIAL_RULES["names"]:
+            return CREDENTIAL_RULES["names"][n]
+        for suffix, why in CREDENTIAL_RULES["suffixes"].items():
+            if n.endswith(suffix) and n != suffix:
+                return why
+        for rx, why in _CRED_NAME_RES:
+            if rx.search(n):
+                return why
+    return None
+
+
 def credential_category(path):
-    """The credential category of path, or None. Opens nothing; stat() at most."""
+    """The credential category of a local path, or None. Opens nothing; stat() at most."""
     shown = os.path.normpath(os.path.abspath(path))
-    roots = {r for h in credential_homes() for r in (os.path.normpath(h).lower(), os.path.realpath(h).lower())}
     for p in (shown, os.path.realpath(shown)):
-        low = p.lower()
-        name = os.path.basename(low)
-        for root in roots:
-            if not under(low, root) or low == root:
-                continue
-            rel = os.path.relpath(low, root)
-            if rel in CREDENTIAL_HOME_FILES:
-                return CREDENTIAL_HOME_FILES[rel]
-            for tree, why in CREDENTIAL_HOME_TREES.items():
-                if under(rel, tree):
-                    return why
-        if name in CREDENTIAL_NAMES:
-            return CREDENTIAL_NAMES[name]
-        for suffix, why in CREDENTIAL_SUFFIXES.items():
-            if name.endswith(suffix) and name != suffix:
-                return why
-        for pat, why in CREDENTIAL_PATTERNS:
-            if pat.fullmatch(name) and not name.endswith(".pub"):
-                return why
-        for root, why in CREDENTIAL_ROOTS.items():
-            if under(low, root):
-                return why
-        parts = low.split("/")
-        if any(PARZIVAL_DIR.fullmatch(c) for c in parts[:-1]) or (
-                len(parts) > 3 and parts[1] == "volumes" and parts[2].startswith("parzival")):
-            return "Parzival credential directory"
+        why = path_credential_category(p)
+        if why:
+            return why
     try:
         st = os.stat(shown)
     except OSError:
         return None
     if st.st_nlink > 1:
-        for rel in (os.path.join(h, r) for h in credential_homes() for r in CREDENTIAL_KNOWN):
+        for rel in (os.path.join(h, r) for h in credential_homes() for r in CREDENTIAL_RULES["known_in_home"]):
             try:
                 known = os.stat(rel)
             except OSError:
@@ -189,6 +275,61 @@ def credential_category(path):
             if (known.st_dev, known.st_ino) == (st.st_dev, st.st_ino):
                 return "hard link to a credential file"
     return None
+
+
+_DIFF_PATH_LINE = re.compile(rb"^(?:diff --git (.*)|(?:rename|copy) (?:from|to) (.*)|(?:---|\+\+\+) (.*))$", re.M)
+
+
+def _git_unquote(raw):
+    """A path as git writes it in a diff header: plain, or in C quotes with octal escapes."""
+    if not raw.startswith(b'"'):
+        return raw.decode("utf-8", "surrogateescape")
+    out, i, body = bytearray(), 1, raw
+    while i < len(body) and body[i:i + 1] != b'"':
+        c = body[i:i + 1]
+        if c == b"\\" and i + 1 < len(body):
+            nxt = body[i + 1:i + 2]
+            if nxt.isdigit():
+                out.append(int(body[i + 1:i + 4], 8)); i += 4; continue
+            out += {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b",
+                    b"f": b"\f", b"r": b"\r", b"v": b"\v"}.get(nxt, nxt)
+            i += 2; continue
+        out += c; i += 1
+    return bytes(out).decode("utf-8", "surrogateescape")
+
+
+def _diff_git_paths(rest):
+    """Both paths of a `diff --git a/X b/Y` line; a/ and b/ halves are split where the line allows."""
+    if rest.startswith(b'"'):
+        end = rest.index(b'"', 1)
+        while rest[end - 1:end] == b"\\":
+            end = rest.index(b'"', end + 1)
+        return [_git_unquote(rest[:end + 1]), _git_unquote(rest[end + 1:].strip())]
+    m = re.fullmatch(rb"(a/.*) (b/.*)", rest)
+    return [m.group(1).decode("utf-8", "surrogateescape"), m.group(2).decode("utf-8", "surrogateescape")] if m \
+        else [rest.decode("utf-8", "surrogateescape")]
+
+
+def diff_protected_paths(data):
+    """Each protected credential path a Git diff names: either side of a change, rename or copy, so
+    an added, modified, deleted or renamed credential file counts. Names only; the content is not kept."""
+    hits = []
+    for m in _DIFF_PATH_LINE.finditer(data):
+        if m.group(1) is not None:
+            names = _diff_git_paths(m.group(1))
+        else:
+            names = [_git_unquote((m.group(2) or m.group(3)).split(b"\t")[0])]
+        for name in names:
+            if name == "/dev/null":
+                continue
+            # The a/ and b/ prefixes are tried off and on: a path may itself start with "a/".
+            for cand in dict.fromkeys((name[2:] if name[:2] in ("a/", "b/") else name, name)):
+                why = path_credential_category(cand)
+                if why:
+                    if cand not in (p for p, _ in hits):
+                        hits.append((cand, why))
+                    break
+    return hits
 
 
 def tmp_dir():
@@ -704,6 +845,14 @@ def check_diff(data, pr):
 
 def full_diff(forge, pr):
     data = forge.diff(pr)
+    # KTA-149: a diff that names a protected credential file is dropped here, in memory, before it is
+    # checked, written or bundled; only the paths and their categories are reported.
+    hits = diff_protected_paths(data)
+    if hits:
+        del data
+        raise ForgeError("refused: the pull request touches protected credential file(s), so its diff "
+                         "is not collected (KTA-149): "
+                         + "; ".join(f"{p} ({why})" for p, why in hits))
     check_diff(data, pr)
     return data
 

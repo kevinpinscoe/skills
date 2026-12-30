@@ -146,15 +146,29 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   contributes its files to the evidence list. Earlier `~/tmp/gather-*` output is never
   re-bundled.
 - **Credential files are always left out, unopened** (KTA-149). `collect.py` decides from the
-  path alone, before reading anything: the path as shown and what it resolves to, compared without
-  regard to case, plus hard links to the known credential files in HOME. The categories are
-  `.netrc`, `.git-credentials`, `~/.config/gh`, `~/.ssh`, `~/.gnupg`, `~/.secrets`, the
-  AWS/Azure/gcloud/kube/docker/Terraform credential directories, OpenBao tokens (`.vault-token`,
-  `~/.bao`), `.pgpass`, `.npmrc`, `.pypirc`, `.env` and `.env.*`, keys and key stores (`*.pem`,
-  `*.key`, `*.p12`, `id_*` except `*.pub`), SecretIDs (`*.secret-id`, `*.secret`, the break-glass
-  directory), keychains, 1Password exports, Terraform state, and Parzival RAM disks. Such a file
-  is reported in `excluded_files` by path and category only. `gather` applies the same table to
-  what it is given (private-tools KTA-149). Never bundle one by hand either.
+  path alone, before reading anything. It checks the path as shown and what it resolves to, by
+  path component and without regard to case, plus hard links to the known credential files in
+  HOME.
+  - **The rules** are private-tools' `gather-go/internal/gather/credential_paths.json`, copied as
+    `CREDENTIAL_RULES`; the tests check that the copy is equal. They cover:
+    - `.netrc`, `.git-credentials`, `.pgpass`, `.npmrc`, `.pypirc`
+    - `.config/gh` and `.ssh`, `.gnupg`, `.secrets`, AWS, Azure, gcloud, kube, docker and Terraform
+      credential trees, anywhere in a path
+    - OpenBao tokens
+    - `.env` and `.env.*`
+    - keys and key stores, and `id_*` except `*.pub`
+    - SecretIDs and the break-glass directory
+    - keychains, 1Password exports, Terraform state, Parzival RAM disks
+    - templates of any of these, such as `.env.example` or `server.key.bak`
+  - **A session file** of one of these kinds is reported in `excluded_files` by path and category
+    only.
+  - **A pull request's full Git diff** that names a protected path anywhere is dropped in memory,
+    before it is written: in `diff --git`, `rename`/`copy` and `---`/`+++` lines, plain or
+    C-quoted, which covers an added, modified, deleted or renamed credential file. The run is then
+    `INCOMPLETE`, with the paths and categories as the reason.
+  - **`prgather` and `prdiff`** refuse such a pull request themselves (private-tools KTA-149).
+  - **Never bundle one by hand either.**
+  - **A preventative safeguard:** path rules do not find a secret inside an ordinary source file.
 - **Transcripts are always left out** (AI-229): `*.jsonl` files and `tool-results/` directories
   under `~/.claude/projects/`, of any session, which agents are denied reading. `collect.py`
   decides that from the path and never opens them. Never bundle one by hand either. This rule, the
