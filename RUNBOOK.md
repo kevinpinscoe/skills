@@ -376,13 +376,18 @@ cd ~/.claude/skills/daily-today
 python3 -m unittest discover -s tests -v
 ```
 
-**Expected output:** `OK` (15 tests). Where `git-fixture-harness` is not on `PATH` the suite is
+**Expected output:** `OK` (51 tests). Where `git-fixture-harness` is not on `PATH` the suite is
 reported as skipped, not passed. The tests build their fixtures in a temporary directory and
 point `HOME` at it, so no real repository and nothing in `~/tmp` is touched.
 
-**Not covered by the tests:** the conversation itself — that each local change gets the
-one-line prompt (`commit-and-push, restore, view diff, rebase or skip`) and that nothing
-happens without an answer. That is checked by Kevin running `/today`.
+The skill asks its fixed-choice questions with Claude Code's question menu (AI-231).
+`tests/test_menus.py` checks the menu table in `daily-today/SKILL.md`: no menu has more than four
+options, every local-change choice is still available, and a protected change is never offered
+commit, restore or rebase. It needs no fixtures, so it runs everywhere.
+
+**Not covered by the tests:** the conversation itself — that each local change gets its menu,
+that the questions read well, and that nothing happens without an answer. That is checked by
+Kevin running `/daily-today`.
 
 ### YouTrack issue step in install skills (AI-219)
 

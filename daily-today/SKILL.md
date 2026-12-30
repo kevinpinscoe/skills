@@ -38,6 +38,42 @@ disable-model-invocation: true
 - The target repositories that exist locally have configured remotes
 - Network access is available for `git pull` and `git push`
 
+## How to ask: menus (AI-231)
+
+Ask every question that has a fixed set of answers with Claude Code's question menu, the
+`AskUserQuestion` tool, not as a line of text. Load it with `ToolSearch` first if it is deferred.
+
+| Question | Step | Options |
+| --- | --- | --- |
+| Local change, nothing incoming | 6 | Commit and push / View diff / Restore / Skip |
+| Local change, branch behind or diverged | 6 | Commit, rebase and push / View diff / Restore / Skip |
+| Delete an untracked file for good | 6 | Keep it / Delete it |
+| Delete a tracked file from the remote | 6 | Keep it / Delete it |
+| Protected change | 6b | View diff / Route to change workflow / Skip |
+| Remote changes | 5, 6a | Merge / Rebase / View diff / Skip |
+| Push commits made before this run | 6a | Push / Skip |
+| Branch alignment | 8 | Switch and keep / Switch and delete / Leave as is |
+| TODO entry | 2b, 10 | Do it now / Skip |
+| TODO entry already complete | 2b, 10 | Remove it / Keep it |
+| Commit the TODO removals | 11 | Commit / Leave uncommitted |
+| Push `~/todo` | 11 | Push / Leave unpushed |
+
+- **One decision per menu, one menu at a time.**
+- **Keep it short.** The question names the repository, the file and what the change is, plus at
+  most one fact that affects the choice, in two sentences or fewer. The user may see only the
+  menu, so it must make sense without the text above it. Do not write an explanation before it.
+- **Background goes in the final report**, not before a menu: skipped repositories, clean
+  checks, branch state. Say it earlier only when it changes the answer. The reasons step 6b
+  requires for a protected change always come before its menu.
+- **Four options at most.** The tool allows no more, and adds "Other" for a typed answer. A typed
+  choice counts exactly like a menu option, including one the menu left out (`rebase`,
+  `commit-and-push`), except where the step forbids it.
+- **Leave out an option that a step forbids or that is not safe yet**, and say why in the question.
+- **No answer is not a choice.** If the menu is dismissed or the answer is unclear, change
+  nothing and ask again.
+- **Where the menu is not available** (another agent, or a run without the tool), ask the same
+  question as one line of text, in the form each step shows.
+
 ## Instructions
 
 1. **Read required directives** — before touching any repo, read and follow:
@@ -344,7 +380,8 @@ disable-model-invocation: true
      then pull again.
    - `diverged`: show the commits on each side (`git log --oneline @{u}..HEAD` and
      `git log --oneline HEAD..@{u}`) and the one-line summary `git diff --stat HEAD...@{u}`.
-     Do not print the full diff. Ask: `Remote changes: merge, rebase, view diff or skip`.
+     Do not print the full diff. Ask with the *Remote changes* menu; as text:
+     `Remote changes: merge, rebase, view diff or skip`.
      - **view diff**: run `repo-sync view-diff <repo> --incoming`, give the user the
        `bash ~/tmp/…` line it prints to run in another terminal, and ask again.
      - **merge**: `git merge @{u}`; conflicts go to step 7.
@@ -357,7 +394,9 @@ disable-model-invocation: true
      - **skip**: leave the repo as it is and report it.
 
 6. **Local changes — one prompt per change.** For each change in the classify list, in order,
-   ask exactly (a change marked PROTECTED gets step 6b's prompt instead):
+   ask with the *Local change* menu (a change marked PROTECTED gets step 6b's menu instead).
+   Use the *behind or diverged* row when the branch still has incoming commits and rebase is
+   possible; otherwise use the *nothing incoming* row. As text:
 
    ```text
    Local change <n> (<what it is>): commit-and-push, restore, view diff, rebase or skip
@@ -374,9 +413,11 @@ disable-model-invocation: true
      terminal, away from this session, then ask the same prompt again for the same change.
    - **restore**: run `repo-sync restore-preview <repo> <paths…>` and tell the user its
      one-line summary of what would be discarded. If it says an untracked file would be deleted
-     and cannot be recovered, ask once more (yes/no) before doing it. Then run exactly the
+     and cannot be recovered, ask once more (*Keep it* / *Delete it*) before doing it. Then run exactly the
      commands it printed.
-   - **commit-and-push**: propose a commit message and let the user change it. **If the change
+   - **commit-and-push**: propose a commit message and let the user change it: put the message
+     in the description of the menu's commit option, so choosing it approves the message, and
+     "Other" takes different wording. **If the change
      deletes a tracked file, ask the user to confirm deleting that specific path from the
      remote first**; without that confirmation, leave it uncommitted. Then commit **only that
      change's paths**, always this way, so nothing else that is staged (an already-staged
@@ -429,15 +470,15 @@ disable-model-invocation: true
      the user's choice was the approval. Local commits that already existed before this run
      are pushed only after asking, and only through the gate.
    - If the push is rejected as non-fast-forward, run `git fetch`, show the incoming commits
-     and `git diff --stat HEAD...@{u}`, and ask `Remote changes: merge, rebase, view diff or
-     skip` exactly as in step 5. Then run the gate again before pushing again.
+     and `git diff --stat HEAD...@{u}`, and ask with the *Remote changes* menu exactly as in
+     step 5. Then run the gate again before pushing again.
 
 6b. **Protected changes (KSA-367)** — a change classify marks `[PROTECTED: …]`:
    - **Say why before asking:** the repository, each path, and its `why:` reason. For the
      managed `~/.dotfiles/git/.gitconfig`, add that a tool such as `gh auth setup-git` can
      rewrite it, as on 2026-12-23. That change replaced the managed GitHub credential helper
      and was nearly committed by this skill on 2026-12-28.
-   - Ask exactly:
+   - Ask with the *Protected change* menu; as text:
 
      ```text
      Protected change <n> (<repo>: <paths>): view diff, route to change workflow or skip
@@ -505,7 +546,7 @@ disable-model-invocation: true
       - In all cases, run `git log origin/<default>..<current> --oneline` to show commits not yet merged into the default branch
       Report any open PRs or unmerged commits to the user before suggesting deletion.
 
-   e. **Ask the user what to do** — present a clear summary of findings and ask the user to choose one of:
+   e. **Ask the user what to do** — give a short summary of the findings and ask with the *Branch alignment* menu:
       1. Switch to the default branch and **keep** the current branch (no deletion)
       2. Switch to the default branch and **delete** the current branch locally — only offer this option if there is no uncommitted work, no open PRs, and no unmerged commits; otherwise explain why it is not safe yet
       3. Leave the repo on the current branch and skip it for now
@@ -573,7 +614,9 @@ disable-model-invocation: true
 - Every repo flagged by `check-git-repos` was fetched and either pulled, merged with user approval, pushed with user approval, or explicitly reported as skipped because it lacked an upstream or had an unresolved issue.
 - No missing directory produced a complaint during processing.
 - Every repo was handled in both directions in one run: remote changes brought down, then
-  each local change answered through the one-line prompt.
+  each local change answered through its menu.
+- Every fixed-choice question was asked with the menu, or as one line of text where the menu
+  was not available, and nothing was done without an answer.
 - No diff was printed unless the user chose *view diff*, and each *view diff* produced a
   `~/tmp` script for the user to run in another terminal.
 - Every probable tool-made rename was reported as one change, with its restore or review
