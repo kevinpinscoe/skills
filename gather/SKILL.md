@@ -145,6 +145,16 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   reply ended. Directories are not bundled, except that a shown directory under `~/evidence/`
   contributes its files to the evidence list. Earlier `~/tmp/gather-*` output is never
   re-bundled.
+- **Credential files are always left out, unopened** (KTA-149). `collect.py` decides from the
+  path alone, before reading anything: the path as shown and what it resolves to, compared without
+  regard to case, plus hard links to the known credential files in HOME. The categories are
+  `.netrc`, `.git-credentials`, `~/.config/gh`, `~/.ssh`, `~/.gnupg`, `~/.secrets`, the
+  AWS/Azure/gcloud/kube/docker/Terraform credential directories, OpenBao tokens (`.vault-token`,
+  `~/.bao`), `.pgpass`, `.npmrc`, `.pypirc`, `.env` and `.env.*`, keys and key stores (`*.pem`,
+  `*.key`, `*.p12`, `id_*` except `*.pub`), SecretIDs (`*.secret-id`, `*.secret`, the break-glass
+  directory), keychains, 1Password exports, Terraform state, and Parzival RAM disks. Such a file
+  is reported in `excluded_files` by path and category only. `gather` applies the same table to
+  what it is given (private-tools KTA-149). Never bundle one by hand either.
 - **Transcripts are always left out** (AI-229): `*.jsonl` files and `tool-results/` directories
   under `~/.claude/projects/`, of any session, which agents are denied reading. `collect.py`
   decides that from the path and never opens them. Never bundle one by hand either. This rule, the

@@ -13,7 +13,9 @@ list prints the presented files as JSON, from the log the presented-paths Stop h
   dropped   [{"path", "reason"}] files left out
   prs       pull request URLs the replies named; log_found says whether the log exists
 The rules that leave a file out look at the path as shown and at what it resolves to. A Claude
-Code transcript or tool result is recognised from its path and never opened.
+Code transcript or tool result, and a credential file (KTA-149: see CREDENTIAL_* below), are
+recognised from the path alone and never opened; a credential file is reported by path and
+category only.
 
 prs finds the pull requests and reads each one's state from its forge. Discovery options:
   --created URL            this session created it (the agent saw it being created)
@@ -83,6 +85,110 @@ EXIT = {COMPLETE: 0, INCOMPLETE: 3, FAILED: 1}
 
 def home():
     return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+# --- credential files (KTA-149) ------------------------------------------------------------
+# Decided from the path alone, before anything opens the file: the path as shown, made absolute,
+# and what it resolves to, compared without regard to case (macOS file systems ignore it). A hard
+# link to one of the known files in HOME is caught by its device and inode. Keep this table the
+# same as gather's (private-tools gather-go/internal/gather/credentials.go).
+CREDENTIAL_HOME_TREES = {  # everything under these, relative to HOME
+    ".ssh": "SSH keys and configuration", ".gnupg": "GnuPG keyring", ".secrets": "~/.secrets store",
+    ".aws": "AWS credentials", ".azure": "Azure credentials", ".config/gcloud": "gcloud credentials",
+    ".kube": "Kubernetes credentials", ".docker": "Docker credentials", ".config/gh": "GitHub CLI login",
+    ".config/hub": "GitHub hub login", ".config/op": "1Password CLI", ".op": "1Password CLI",
+    ".password-store": "pass store", "library/keychains": "macOS keychains",
+    ".local/share/keyrings": "keyring", ".terraform.d": "Terraform credentials",
+    ".config/rclone": "rclone credentials",
+}
+CREDENTIAL_HOME_FILES = {  # these files, relative to HOME
+    ".bao": "OpenBao token helper", ".environment/.vault-token": "OpenBao token",
+    ".config/git/credentials": "Git credential store", ".s3cfg": "S3 credentials",
+    ".boto": "boto credentials", ".my.cnf": "MySQL credentials",
+}
+CREDENTIAL_NAMES = {  # a file with this name anywhere
+    ".netrc": "netrc credentials", "_netrc": "netrc credentials",
+    ".git-credentials": "Git credential store", ".pgpass": "PostgreSQL credentials",
+    ".vault-token": "OpenBao token", ".npmrc": "npm credentials", ".pypirc": "PyPI credentials",
+    "credentials.tfrc.json": "Terraform credentials", ".env": "environment secrets file",
+}
+CREDENTIAL_SUFFIXES = {  # a file name ending in this, anywhere
+    ".pem": "key or certificate", ".key": "private key", ".p12": "key store", ".pfx": "key store",
+    ".jks": "key store", ".keystore": "key store", ".ppk": "private key", ".kdbx": "password database",
+    ".keychain": "macOS keychain", ".keychain-db": "macOS keychain", ".1pux": "1Password export",
+    ".1pif": "1Password export", ".secret": "secret file", ".secret-id": "AppRole SecretID",
+    ".tfstate": "Terraform state", ".tfstate.backup": "Terraform state",
+}
+CREDENTIAL_PATTERNS = (  # whole file name, anywhere
+    (re.compile(r"\.env\..+"), "environment secrets file"),
+    (re.compile(r"id_[a-z0-9]+"), "SSH private key"),
+)
+CREDENTIAL_ROOTS = {"/usr/local/etc/bao-breakglass": "break-glass SecretID"}
+PARZIVAL_DIR = re.compile(r"parzival-[a-z0-9]+")  # a Parzival RAM disk or render directory
+
+
+CREDENTIAL_KNOWN = (  # files in HOME whose hard links are caught by device and inode
+    ".netrc", ".git-credentials", ".pgpass", ".vault-token", ".bao", ".environment/.vault-token",
+    ".config/gh/hosts.yml", ".aws/credentials", ".docker/config.json", ".kube/config", ".npmrc",
+    ".ssh/id_ed25519", ".ssh/id_rsa", ".ssh/id_ecdsa",
+)
+
+
+def credential_homes():
+    """HOME as the environment and as the user database give it."""
+    homes = [home()]
+    try:
+        import pwd
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        pass
+    return [h for h in dict.fromkeys(homes) if h and h != "/"]
+
+
+def credential_category(path):
+    """The credential category of path, or None. Opens nothing; stat() at most."""
+    shown = os.path.normpath(os.path.abspath(path))
+    roots = {r for h in credential_homes() for r in (os.path.normpath(h).lower(), os.path.realpath(h).lower())}
+    for p in (shown, os.path.realpath(shown)):
+        low = p.lower()
+        name = os.path.basename(low)
+        for root in roots:
+            if not under(low, root) or low == root:
+                continue
+            rel = os.path.relpath(low, root)
+            if rel in CREDENTIAL_HOME_FILES:
+                return CREDENTIAL_HOME_FILES[rel]
+            for tree, why in CREDENTIAL_HOME_TREES.items():
+                if under(rel, tree):
+                    return why
+        if name in CREDENTIAL_NAMES:
+            return CREDENTIAL_NAMES[name]
+        for suffix, why in CREDENTIAL_SUFFIXES.items():
+            if name.endswith(suffix) and name != suffix:
+                return why
+        for pat, why in CREDENTIAL_PATTERNS:
+            if pat.fullmatch(name) and not name.endswith(".pub"):
+                return why
+        for root, why in CREDENTIAL_ROOTS.items():
+            if under(low, root):
+                return why
+        parts = low.split("/")
+        if any(PARZIVAL_DIR.fullmatch(c) for c in parts[:-1]) or (
+                len(parts) > 3 and parts[1] == "volumes" and parts[2].startswith("parzival")):
+            return "Parzival credential directory"
+    try:
+        st = os.stat(shown)
+    except OSError:
+        return None
+    if st.st_nlink > 1:
+        for rel in (os.path.join(h, r) for h in credential_homes() for r in CREDENTIAL_KNOWN):
+            try:
+                known = os.stat(rel)
+            except OSError:
+                continue
+            if (known.st_dev, known.st_ino) == (st.st_dev, st.st_ino):
+                return "hard link to a credential file"
+    return None
 
 
 def tmp_dir():
@@ -163,8 +269,11 @@ def collect(session):
             return
         seen.add(path)
         target = os.path.realpath(path)
+        cred = credential_category(path)
         if claude_private(path):  # before anything that opens the file
             why = "Claude Code session transcript or tool result"
+        elif cred:  # likewise
+            why = f"credential file ({cred}): never opened (KTA-149)"
         elif not os.path.isfile(path):
             why = "no longer present"
         elif earlier_bundle(path):

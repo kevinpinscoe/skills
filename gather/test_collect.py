@@ -184,6 +184,118 @@ GITEA = "git.kevininscoe.com"
 GH, GT = "https://github.com/o/r/pull/", f"https://{GITEA}/k/s/pulls/"
 
 
+SYNTHETIC = b"SYNTHETIC-CREDENTIAL-kta149-not-a-real-secret\n"
+
+
+class CredentialTests(Base):
+    """KTA-149: a credential file is recognised from its path and never opened."""
+
+    def opened_during_list(self, *paths):
+        self.log(*(("file", p) for p in paths))
+        opened, real = [], Path.read_bytes
+        real_open = open
+        def spy_open(f, *a, **k):
+            opened.append(str(f)); return real_open(f, *a, **k)
+        with mock.patch.object(Path, "read_bytes", lambda p: opened.append(str(p)) or real(p)), \
+                mock.patch("builtins.open", spy_open):
+            rc, res, err = self.run_main("list", "--session", SESSION)
+        self.assertEqual(rc, 0, err)
+        return res, opened
+
+    def assert_excluded(self, res, opened, paths, category=None):
+        reasons = {d["path"]: d["reason"] for d in res["dropped"]}
+        for p in paths:
+            self.assertIn(p, reasons, p)
+            self.assertIn("credential file", reasons[p])
+            self.assertIn("never opened", reasons[p])
+            if category:
+                self.assertIn(category, reasons[p])
+            self.assertNotIn(p, res["files"] + res["evidence"])
+            self.assertFalse([o for o in opened if os.path.realpath(o) == os.path.realpath(p)],
+                             f"{p} was opened")
+        self.assertNotIn(SYNTHETIC.decode().strip(), json.dumps(res))
+
+    def test_the_two_files_of_2026_12_30(self):
+        hosts, netrc = self.file(".config/gh/hosts.yml", SYNTHETIC), self.file(".netrc", SYNTHETIC)
+        ok = self.file("p/notes.md")
+        res, opened = self.opened_during_list(hosts, netrc, ok)
+        self.assert_excluded(res, opened, [hosts, netrc])
+        self.assertEqual(res["files"], [ok])
+
+    def test_every_category(self):
+        rels = [".ssh/config", ".ssh/id_ed25519", ".gnupg/pubring.kbx", ".secrets/CREDENTIAL-MAP.md",
+                ".aws/credentials", ".aws/sso/cache/x.json", ".azure/msal_token_cache.json",
+                ".config/gcloud/application_default_credentials.json", ".kube/config", ".docker/config.json",
+                ".config/op/config", ".password-store/a.gpg", "Library/Keychains/login.keychain-db",
+                ".terraform.d/credentials.tfrc.json", ".bao", ".environment/.vault-token", ".vault-token",
+                ".git-credentials", ".config/git/credentials", ".pgpass", ".npmrc", ".pypirc", ".my.cnf",
+                "p/repo/.env", "p/repo/.env.production", "p/repo/.env.example", "p/server.pem",
+                "p/tls.key", "p/a.p12", "p/vault.kdbx", "p/export.1pux", "p/x.secret-id", "p/app.secret",
+                "p/terraform.tfstate", "p/terraform.tfstate.backup", "p/keys/id_rsa", "p/_netrc"]
+        paths = [self.file(r, SYNTHETIC) for r in rels]
+        res, opened = self.opened_during_list(*paths)
+        self.assert_excluded(res, opened, paths)
+        self.assertEqual(res["files"], [])
+
+    def test_ordinary_look_alikes_are_still_bundled(self):
+        rels = ["p/id_rsa.pub", "p/keys.md", "p/environment.md", "p/README.key.md", "p/tfstate-notes.md",
+                "p/netrc-howto.md", "p/.envrc", "p/config/gh-notes.md"]
+        paths = [self.file(r) for r in rels]
+        res, opened = self.opened_during_list(*paths)
+        self.assertEqual(res["files"], paths)
+
+    def test_symlink_to_a_credential_file_is_excluded_without_opening_either(self):
+        netrc = self.file(".netrc", SYNTHETIC)
+        Path(self.home, "p").mkdir()
+        link = f"{self.home}/p/innocent.md"
+        os.symlink(netrc, link)
+        dirlink = f"{self.home}/p/cfg"
+        os.symlink(f"{self.home}/.config", dirlink)
+        hosts = self.file(".config/gh/hosts.yml", SYNTHETIC)
+        via_dir = f"{dirlink}/gh/hosts.yml"
+        res, opened = self.opened_during_list(link, via_dir)
+        self.assert_excluded(res, opened, [link, via_dir])
+
+    def test_dotdot_and_case_do_not_hide_one(self):
+        self.file(".netrc", SYNTHETIC)
+        self.file("p/x.md")
+        dotted = f"{self.home}/p/../.netrc"
+        upper = self.file(".SSH/ID_ED25519", SYNTHETIC)
+        res, opened = self.opened_during_list(dotted, upper)
+        self.assert_excluded(res, opened, [dotted, upper])
+
+    def test_hard_link_to_a_known_credential_file(self):
+        netrc = self.file(".netrc", SYNTHETIC)
+        Path(self.home, "p").mkdir()
+        hard = f"{self.home}/p/copy.txt"
+        os.link(netrc, hard)
+        res, opened = self.opened_during_list(hard)
+        self.assert_excluded(res, opened, [hard], "hard link")
+
+    def test_parzival_directories_and_break_glass(self):
+        p1 = self.file("tmp-x/parzival-AbC123/gh/hosts.yml", SYNTHETIC)
+        p2 = self.file("tmp-x/parzival-Zz9/token", SYNTHETIC)
+        res, opened = self.opened_during_list(p1, p2)
+        self.assert_excluded(res, opened, [p1, p2])
+        self.assertEqual(collect.credential_category("/Volumes/parzival 1/x"), "Parzival credential directory")
+        self.assertEqual(collect.credential_category("/usr/local/etc/bao-breakglass/openbao-breakglass.secret-id"),
+                         "AppRole SecretID")
+
+    def test_home_from_the_user_database_counts_too(self):
+        import pwd
+        real = pwd.getpwuid(os.getuid()).pw_dir
+        for rel in (".netrc", ".config/gh/hosts.yml", ".ssh/known_hosts"):
+            self.assertTrue(collect.credential_category(os.path.join(real, rel)), rel)
+
+    def test_evidence_directory_walk_excludes_them_too(self):
+        ev = self.file("evidence/K/1/ok.txt")
+        bad = self.file("evidence/K/1/.netrc", SYNTHETIC)
+        self.log(("dir", f"{self.home}/evidence/K/1"))
+        res, opened = self.opened_during_list()
+        self.assertEqual(res["evidence"], [ev])
+        self.assert_excluded(res, opened, [bad])
+
+
 class FakePrr:
     """prr's interface as collect.py uses it, over canned API answers keyed by (host, endpoint)."""
     GITEA_HOST = GITEA
@@ -494,6 +606,20 @@ class ArchiveTests(RunBase):
         for part in ("**Status: COMPLETE**", "issue/AI-229", SESSION, "`github.com+o+r+pr1-full.diff`",
                      f"{GT}2: merged", "~/evidence/K/1/e.txt: evidence, not approved"):
             self.assertIn(part, text)
+
+    def test_credential_files_never_reach_the_archive(self):  # KTA-149
+        netrc = self.file(".netrc", SYNTHETIC)
+        ev = self.file("evidence/K/1/.git-credentials", SYNTHETIC)
+        self.log(("file", netrc), ("file", ev))
+        rc, res, err = self.go("--evidence")
+        self.assertEqual((rc, res["status"]), (0, "COMPLETE"), err)
+        gathered = [c for c in self.calls if c[0] == "gather"]
+        self.assertTrue(gathered)
+        self.assertFalse([c for c in gathered if netrc in c or ev in c], "never passed to gather")
+        got = self.members(res)
+        self.assertFalse([n for n, b in got.items() if SYNTHETIC.strip() in b])
+        text = got["MANIFEST.md"].decode()
+        self.assertIn("~/.netrc: credential file (netrc credentials): never opened (KTA-149)", text)
 
     def test_evidence_only_when_approved_even_through_a_link(self):  # F4
         os.symlink(self.file("evidence/K/1/e.txt", b"EVIDENCE"), f"{self.home}/p/link.txt")
