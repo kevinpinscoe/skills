@@ -145,6 +145,38 @@ description: Collect what this Claude Code session showed Kevin into one tar.gz 
   reply ended. Directories are not bundled, except that a shown directory under `~/evidence/`
   contributes its files to the evidence list. Earlier `~/tmp/gather-*` output is never
   re-bundled.
+- **Credential files are always left out, unopened** (KTA-149). `collect.py` decides from the
+  path alone, before reading anything. It checks the path as shown and what it resolves to, by
+  path component and without regard to case, plus hard links to the known credential files in
+  HOME.
+  - **The rules** are private-tools' `gather-go/internal/gather/credential_paths.json`, copied as
+    `CREDENTIAL_RULES`; the tests check that the copy is equal. They cover:
+    - `.netrc`, `_netrc`, `.authinfo` (and `.gpg` forms), `.curlrc`, `.git-credentials`, `.pgpass`,
+      `.npmrc`, `.pypirc`, and the file `NETRC` names
+    - `.config/gh` and `.ssh`, `.gnupg`, `.secrets`, AWS, Azure, gcloud, kube, docker and Terraform
+      credential trees, anywhere in a path
+    - OpenBao tokens
+    - `.env` and `.env.*`
+    - keys and key stores, and `id_*` except `*.pub`
+    - SecretIDs and the break-glass directory
+    - keychains, 1Password exports, Terraform state, Parzival RAM disks
+    - templates of any of these, such as `.env.example` or `server.key.bak`
+  - **A session file** of one of these kinds is reported in `excluded_files` by path and category
+    only.
+  - **A pull request's changed files are checked first**, from the forge's files API: a protected
+    name, or a list that is incomplete, unverifiable or at the forge's limit, stops it before the
+    raw diff is fetched.
+  - **A pull request's full Git diff** that names a protected path anywhere, or a file the list
+    did not, is dropped in memory before it is written: in `diff --git`, `rename`/`copy` and
+    `---`/`+++` lines, plain or C-quoted. A header that cannot be read unambiguously is refused,
+    never guessed. The run is then `INCOMPLETE`, with the paths and categories as the reason.
+  - **Raw diffs never leave the collector:** a refused one is discarded in memory; an accepted one
+    goes only into the archive in `~/tmp`.
+  - **`prgather` and `prdiff`** refuse such a pull request themselves (private-tools KTA-149).
+  - **Never bundle one by hand either.**
+  - **A preventative safeguard:** path rules do not find a secret inside an ordinary source file.
+    Hard links are matched only against the known credential files in HOME, and a file changed
+    between the check and the read is caught only by gather's own open-time check.
 - **Transcripts are always left out** (AI-229): `*.jsonl` files and `tool-results/` directories
   under `~/.claude/projects/`, of any session, which agents are denied reading. `collect.py`
   decides that from the path and never opens them. Never bundle one by hand either. This rule, the

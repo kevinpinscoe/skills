@@ -13,7 +13,9 @@ list prints the presented files as JSON, from the log the presented-paths Stop h
   dropped   [{"path", "reason"}] files left out
   prs       pull request URLs the replies named; log_found says whether the log exists
 The rules that leave a file out look at the path as shown and at what it resolves to. A Claude
-Code transcript or tool result is recognised from its path and never opened.
+Code transcript or tool result, and a credential file (KTA-149: see CREDENTIAL_* below), are
+recognised from the path alone and never opened; a credential file is reported by path and
+category only.
 
 prs finds the pull requests and reads each one's state from its forge. Discovery options:
   --created URL            this session created it (the agent saw it being created)
@@ -83,6 +85,320 @@ EXIT = {COMPLETE: 0, INCOMPLETE: 3, FAILED: 1}
 
 def home():
     return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+# --- credential files (KTA-149) ------------------------------------------------------------
+# Decided from the path alone, before anything opens the file: the path as shown, made absolute,
+# and what it resolves to, compared by path component without regard to case. A hard link to one of
+# the known files in HOME is caught by its device and inode. CREDENTIAL_RULES is a copy of the one
+# table in private-tools, gather-go/internal/gather/credential_paths.json, which gather, prr, prgather
+# and prdiff read; test_collect.py checks that the two are equal and runs the same case file.
+# Path rules are a preventative safeguard: they do not find secrets inside ordinary source files.
+CREDENTIAL_RULES = {
+ "dir_patterns": [
+  [
+   "^parzival-[a-z0-9]+$",
+   "Parzival credential directory"
+  ]
+ ],
+ "env_paths": {
+  "NETRC": "netrc credentials (named by NETRC)"
+ },
+ "files": {
+  ".config/git/credentials": "Git credential store",
+  ".environment/.vault-token": "OpenBao token"
+ },
+ "known_in_home": [
+  ".netrc",
+  ".git-credentials",
+  ".pgpass",
+  ".vault-token",
+  ".bao",
+  ".environment/.vault-token",
+  ".config/gh/hosts.yml",
+  ".aws/credentials",
+  ".docker/config.json",
+  ".kube/config",
+  ".npmrc",
+  ".ssh/id_ed25519",
+  ".ssh/id_rsa",
+  ".ssh/id_ecdsa",
+  ".authinfo",
+  ".config/git/credentials"
+ ],
+ "name_patterns": [
+  [
+   "^\\.env\\..+$",
+   "environment secrets file"
+  ],
+  [
+   "^id_[a-z0-9]+$",
+   "SSH private key"
+  ]
+ ],
+ "names": {
+  ".authinfo": "netrc credentials",
+  ".authinfo.gpg": "netrc credentials (encrypted)",
+  ".bao": "OpenBao token helper",
+  ".boto": "boto credentials",
+  ".curlrc": "curl configuration (may hold credentials or name a netrc file)",
+  ".env": "environment secrets file",
+  ".git-credentials": "Git credential store",
+  ".my.cnf": "MySQL credentials",
+  ".netrc": "netrc credentials",
+  ".netrc.gpg": "netrc credentials (encrypted)",
+  ".npmrc": "npm credentials",
+  ".pgpass": "PostgreSQL credentials",
+  ".pypirc": "PyPI credentials",
+  ".s3cfg": "S3 credentials",
+  ".vault-token": "OpenBao token",
+  "_curlrc": "curl configuration (may hold credentials or name a netrc file)",
+  "_netrc": "netrc credentials",
+  "credentials.tfrc.json": "Terraform credentials"
+ },
+ "roots": {
+  "/usr/local/etc/bao-breakglass": "break-glass SecretID",
+  "/volumes/parzival": "Parzival credential directory"
+ },
+ "suffixes": {
+  ".1pif": "1Password export",
+  ".1pux": "1Password export",
+  ".jks": "key store",
+  ".kdbx": "password database",
+  ".key": "private key",
+  ".keychain": "macOS keychain",
+  ".keychain-db": "macOS keychain",
+  ".keystore": "key store",
+  ".p12": "key store",
+  ".pem": "key or certificate",
+  ".pfx": "key store",
+  ".ppk": "private key",
+  ".secret": "secret file",
+  ".secret-id": "AppRole SecretID",
+  ".tfstate": "Terraform state",
+  ".tfstate.backup": "Terraform state"
+ },
+ "template_suffixes": [
+  ".example",
+  ".sample",
+  ".template",
+  ".tmpl",
+  ".dist",
+  ".bak",
+  ".orig",
+  ".old"
+ ],
+ "trees": {
+  ".aws": "AWS credentials",
+  ".azure": "Azure credentials",
+  ".config/gcloud": "gcloud credentials",
+  ".config/gh": "GitHub CLI login",
+  ".config/hub": "GitHub hub login",
+  ".config/op": "1Password CLI",
+  ".config/rclone": "rclone credentials",
+  ".docker": "Docker credentials",
+  ".gnupg": "GnuPG keyring",
+  ".kube": "Kubernetes credentials",
+  ".local/share/keyrings": "keyring",
+  ".op": "1Password CLI",
+  ".password-store": "pass store",
+  ".secrets": "~/.secrets store",
+  ".ssh": "SSH keys and configuration",
+  ".terraform.d": "Terraform credentials",
+  "library/keychains": "macOS keychains"
+ }
+}
+_CRED_TREES = sorted(((tuple(k.split("/")), v) for k, v in CREDENTIAL_RULES["trees"].items()),
+                     key=lambda t: -len(t[0]))
+_CRED_FILES = [(tuple(k.split("/")), v) for k, v in CREDENTIAL_RULES["files"].items()]
+_CRED_NAME_RES = [(re.compile(p), why) for p, why in CREDENTIAL_RULES["name_patterns"]]
+_CRED_DIR_RES = [(re.compile(p), why) for p, why in CREDENTIAL_RULES["dir_patterns"]]
+
+
+def credential_homes():
+    """HOME as the environment and as the user database give it."""
+    homes = [home()]
+    try:
+        import pwd
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        pass
+    return [h for h in dict.fromkeys(homes) if h and h != "/"]
+
+
+def path_credential_category(path, is_dir=False):
+    """The credential category of a path from its text alone (absolute, or relative to a repository
+    or a home directory), or None. Never touches the file system."""
+    low = path.replace(os.sep, "/").lower()
+    for root, why in CREDENTIAL_RULES["roots"].items():
+        if under(low, root) or (low.startswith(root) and "/" in low[len(root):]):
+            return why
+    parts = [c for c in low.split("/") if c not in ("", ".")]
+    if not parts:
+        return None
+    for seq, why in _CRED_TREES:
+        n = len(seq)
+        for i in range(len(parts) - n + 1):
+            if tuple(parts[i:i + n]) == seq and (is_dir or i + n < len(parts)):
+                return why
+    for c in (parts if is_dir else parts[:-1]):
+        for rx, why in _CRED_DIR_RES:
+            if rx.search(c):
+                return why
+    if is_dir:
+        return None
+    for seq, why in _CRED_FILES:
+        if len(parts) >= len(seq) and tuple(parts[-len(seq):]) == seq:
+            return why
+    name = parts[-1]
+    names = [name] + [name[:-len(t)] for t in CREDENTIAL_RULES["template_suffixes"]
+                      if name.endswith(t) and len(name) > len(t)]
+    for n in names:
+        if n in CREDENTIAL_RULES["names"]:
+            return CREDENTIAL_RULES["names"][n]
+        for suffix, why in CREDENTIAL_RULES["suffixes"].items():
+            if n.endswith(suffix) and n != suffix:
+                return why
+        for rx, why in _CRED_NAME_RES:
+            if rx.search(n):
+                return why
+    return None
+
+
+def credential_category(path):
+    """The credential category of a local path, or None. Opens nothing; stat() at most."""
+    shown = os.path.normpath(os.path.abspath(path))
+    for p in (shown, os.path.realpath(shown)):
+        why = path_credential_category(p)
+        if why:
+            return why
+    for env, why in CREDENTIAL_RULES.get("env_paths", {}).items():   # the file NETRC names
+        named = os.environ.get(env)
+        if named:
+            na = os.path.abspath(named)
+            if {shown.lower(), os.path.realpath(shown).lower()} & {na.lower(), os.path.realpath(na).lower()}:
+                return why
+    try:
+        st = os.stat(shown)
+    except OSError:
+        return None
+    if st.st_nlink > 1:
+        for rel in (os.path.join(h, r) for h in credential_homes() for r in CREDENTIAL_RULES["known_in_home"]):
+            try:
+                known = os.stat(rel)
+            except OSError:
+                continue
+            if (known.st_dev, known.st_ino) == (st.st_dev, st.st_ino):
+                return "hard link to a credential file"
+    return None
+
+
+class DiffParseError(Exception):
+    """A diff whose paths cannot be read unambiguously: it is refused, never guessed at (KTA-149)."""
+
+
+_ESCAPES = {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b",
+            b"f": b"\f", b"r": b"\r", b"v": b"\v"}
+
+
+def _git_unquote(raw):
+    """A path as git writes it in a diff header: plain, or one C-quoted string with octal escapes.
+    Anything else (an unterminated quote, a bad escape, text after the closing quote) raises."""
+    if not raw.startswith(b'"'):
+        return raw.decode("utf-8", "surrogateescape")
+    out, i = bytearray(), 1
+    while i < len(raw):
+        c = raw[i:i + 1]
+        if c == b'"':
+            if raw[i + 1:]:
+                raise DiffParseError("text after a quoted path")
+            return bytes(out).decode("utf-8", "surrogateescape")
+        if c == b"\\":
+            nxt = raw[i + 1:i + 2]
+            if re.fullmatch(rb"[0-7]{3}", raw[i + 1:i + 4]):
+                out.append(int(raw[i + 1:i + 4], 8)); i += 4; continue
+            if nxt not in _ESCAPES:
+                raise DiffParseError("a bad escape in a quoted path")
+            out += _ESCAPES[nxt]; i += 2; continue
+        out += c; i += 1
+    raise DiffParseError("an unterminated quoted path")
+
+
+def _split_quoted_pair(rest):
+    """Two C-quoted (or one quoted, one plain) paths of a `diff --git` line."""
+    paths, i = [], 0
+    while i < len(rest):
+        if rest[i:i + 1] == b'"':
+            j = i + 1
+            while j < len(rest) and rest[j:j + 1] != b'"':
+                j += 2 if rest[j:j + 1] == b"\\" else 1
+            if j >= len(rest):
+                raise DiffParseError("an unterminated quoted path")
+            paths.append(_git_unquote(rest[i:j + 1])); i = j + 1
+            if rest[i:i + 1] not in (b" ", b""):
+                raise DiffParseError("text after a quoted path")
+        else:
+            j = rest.find(b" ", i) if paths == [] else len(rest)
+            j = len(rest) if j == -1 else j
+            paths.append(_git_unquote(rest[i:j])); i = j
+        if rest[i:i + 1] == b" ":
+            i += 1
+    if len(paths) != 2:
+        raise DiffParseError("a diff --git line without exactly two paths")
+    return paths
+
+
+def _diff_git_candidates(rest):
+    """Every path a `diff --git a/X b/Y` line can mean. Unquoted paths with spaces can be split in more
+    than one place; all splits are returned so that each is checked (an ambiguous line is never
+    narrowed to a guess)."""
+    if b'"' in rest:
+        return _split_quoted_pair(rest)
+    if not rest.startswith(b"a/"):
+        raise DiffParseError("a diff --git line that does not start with a/")
+    cands = []
+    for m in re.finditer(rb" b/", rest):
+        left, right = rest[:m.start()], rest[m.start() + 1:]
+        cands += [left.decode("utf-8", "surrogateescape"), right.decode("utf-8", "surrogateescape")]
+    if not cands:
+        raise DiffParseError("a diff --git line without a b/ path")
+    return cands
+
+
+_HEADER_PATH = re.compile(rb"^(?:(?:rename|copy) (?:from|to) (.*)|(?:---|\+\+\+) (.*))$")
+
+
+def diff_paths(data):
+    """Every path a Git diff names, from its `diff --git`, rename/copy and ---/+++ lines, with a/ and
+    b/ prefixes removed. Raises DiffParseError when any of them cannot be read unambiguously."""
+    names = []
+    for line in data.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            got = _diff_git_candidates(line[len(b"diff --git "):])
+        elif line.startswith((b"rename ", b"copy ", b"--- ", b"+++ ")):
+            m = _HEADER_PATH.match(line)
+            if not m:
+                continue  # "--- " inside a hunk is content, matched only at the header form below
+            raw = (m.group(1) if m.group(1) is not None else m.group(2)).split(b"\t")[0]
+            got = [_git_unquote(raw)]
+        else:
+            continue
+        for n in got:
+            if n == "/dev/null":
+                continue
+            names.append(n[2:] if n[:2] in ("a/", "b/") else n)
+    return list(dict.fromkeys(names))
+
+
+def diff_protected_paths(data):
+    """Each protected credential path a Git diff names (either side of a change, rename or copy), with
+    its category. Raises DiffParseError for a diff whose paths are malformed or ambiguous."""
+    hits = []
+    for name in diff_paths(data):
+        why = path_credential_category(name)
+        if why and name not in (p for p, _ in hits):
+            hits.append((name, why))
+    return hits
 
 
 def tmp_dir():
@@ -163,8 +479,11 @@ def collect(session):
             return
         seen.add(path)
         target = os.path.realpath(path)
+        cred = credential_category(path)
         if claude_private(path):  # before anything that opens the file
             why = "Claude Code session transcript or tool result"
+        elif cred:  # likewise
+            why = f"credential file ({cred}): never opened (KTA-149)"
         elif not os.path.isfile(path):
             why = "no longer present"
         elif earlier_bundle(path):
@@ -284,6 +603,33 @@ class Forge:
         if not isinstance(found, list) or not all(isinstance(i, dict) for i in found):
             raise ForgeError("the forge's answer is not a list of pull requests")
         return found
+
+    def files(self, pr):
+        """The pull request's complete changed-file list from the forge's files API (prr), before any
+        raw diff is fetched. Refused when it is incomplete, cut off at the cap, or unverifiable (KTA-149)."""
+        prr = self.prr
+        try:
+            ref = prr.PullRef(pr["host"], pr["owner"], pr["repo"], pr["number"])
+            meta, files = prr.fetch_pull(prr.make_api(ref, "anonymous-first", no_input=True), ref)
+        except Exception as exc:
+            raise ForgeError(f"its changed-file list could not be read: {exc or type(exc).__name__}") from None
+        want = meta.get("changed_files") if isinstance(meta, dict) else None
+        if not isinstance(want, int) or isinstance(want, bool):
+            raise ForgeError("its changed-file list cannot be verified: the forge gives no file count")
+        if not isinstance(files, list) or len(files) != want:
+            raise ForgeError(f"its changed-file list is incomplete ({len(files) if isinstance(files, list) else 0} "
+                             f"of {want}), so it cannot be checked for credential files")
+        if len(files) >= getattr(prr, "GITHUB_FILES_CAP", 3000):
+            raise ForgeError("its changed-file list reaches the forge's limit and may be cut off")
+        names = []
+        for f in files:
+            for k in ("filename", "previous_filename"):
+                v = f.get(k) if isinstance(f, dict) else None
+                if k == "filename" and not (isinstance(v, str) and v):
+                    raise ForgeError("its changed-file list has an entry without a usable file name")
+                if isinstance(v, str) and v:
+                    names.append(v)
+        return names
 
     def diff(self, pr):
         """The full diff against the merge base, as bytes, as the forge makes it."""
@@ -593,8 +939,34 @@ def check_diff(data, pr):
             raise ForgeError(f"the diff is cut off: \"{name}\" lacks {lost}")
 
 
+def _refuse_protected(hits):
+    raise ForgeError("refused: the pull request touches protected credential file(s), so its diff "
+                     "is not collected (KTA-149): " + "; ".join(f"{p} ({why})" for p, why in hits))
+
+
 def full_diff(forge, pr):
+    """The forge's full diff, only after a complete changed-file preflight found no protected path, and
+    only if the diff itself names no protected path and no file the preflight did not list (KTA-149).
+    A refused diff is dropped in memory: it is never written, bundled or passed on."""
+    names = forge.files(pr)
+    hits = [(n, w) for n in dict.fromkeys(names) for w in [path_credential_category(n)] if w]
+    if hits:
+        _refuse_protected(hits)
     data = forge.diff(pr)
+    try:
+        hits = diff_protected_paths(data)
+        unlisted = [n for n in diff_paths(data) if n not in set(names)]
+    except DiffParseError as exc:
+        del data
+        raise ForgeError(f"refused: its diff cannot be read unambiguously ({exc}), so it is not collected "
+                         "(KTA-149)") from None
+    if hits:
+        del data
+        _refuse_protected(hits)
+    if unlisted:
+        del data
+        raise ForgeError(f"refused: its diff names {len(unlisted)} file(s) the forge's file list does not, "
+                         "so it is not collected (KTA-149)")
     check_diff(data, pr)
     return data
 
