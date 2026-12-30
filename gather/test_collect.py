@@ -295,14 +295,30 @@ class CredentialTests(Base):
         self.assertEqual(res["evidence"], [ev])
         self.assert_excluded(res, opened, [bad])
 
+    def test_the_file_netrc_names_is_never_bundled(self):  # KTA-149, consistent with KSA-371
+        named = self.file("conf/my-credentials.txt", SYNTHETIC)
+        with mock.patch.dict(os.environ, {"NETRC": named}):
+            res, opened = self.opened_during_list(named)
+        self.assertNotIn(named, res["files"])
+        self.assertNotIn(named, opened)
+
 
 class FakePrr:
     """prr's interface as collect.py uses it, over canned API answers keyed by (host, endpoint)."""
     GITEA_HOST = GITEA
+    GITHUB_FILES_CAP = 3000
 
     def __init__(self):
         self.answers = {(GITEA, "search"): [], ("github.com", "/repos/o/r/pulls"): [],
                         (GITEA, "/repos/k/s/pulls"): []}
+        self.files = {}          # (host, pulls/N endpoint) -> the files API's list
+        self.file_reads = 0
+
+    def fetch_pull(self, api, ref):
+        base = f"/repos/{ref.owner}/{ref.repo}/pulls/{ref.number}"
+        self.file_reads += 1
+        meta = api.get(base)
+        return meta, self.files.get((ref.host, base), [])
 
     def PullRef(self, host, owner, repo, number):
         return mock.Mock(host=host, owner=owner, repo=repo, number=number)
@@ -413,6 +429,7 @@ class RunBase(Base):
              "created_at": "2026-12-24T00:00:00Z", "head": {"ref": ref, "label": ref}, **more}
         base = f"/repos/{p['owner']}/{p['repo']}/pulls"
         self.prr.answers[p["host"], f"{base}/{p['number']}"] = d
+        self.prr.files[p["host"], f"{base}/{p['number']}"] = [{"filename": str(i)} for i in range(files)]
         self.prr.answers.setdefault((p["host"], base), [])
         if listed:  # GitHub's list has no "merged", and neither list has the counts
             self.prr.answers[p["host"], base].append(
@@ -687,6 +704,54 @@ class ArchiveTests(RunBase):
                 self.assertNotIn(SYNTHETIC.strip().decode(), json.dumps(res))
         self.diffs[GH + "1"] = diff_of(1)
         self.assertEqual(self.go("--created", GH + "1")[1]["status"], "COMPLETE", "an ordinary diff is kept")
+
+    def gh_diff_calls(self):
+        return [c for c in self.calls if c and c[0] == "gh" and c[1:3] == ["pr", "diff"]]
+
+    def test_preflight_refuses_before_any_raw_diff_is_fetched(self):  # KTA-149
+        self.pr(GH + "1", files=2)
+        key = ("github.com", "/repos/o/r/pulls/1")
+        for what, files, want in (
+            ("protected added", [{"filename": "0"}, {"filename": "conf/.netrc"}], "conf/.netrc"),
+            ("protected renamed from", [{"filename": "0"}, {"filename": "notes.txt",
+                                         "previous_filename": ".aws/credentials"}], ".aws/credentials"),
+            ("incomplete", [{"filename": "0"}], "incomplete"),
+            ("unnamed entry", [{"filename": "0"}, {"status": "added"}], "without a usable file name"),
+        ):
+            with self.subTest(what):
+                self.prr.files[key] = files
+                before = len(self.gh_diff_calls())
+                rc, res, _ = self.go("--created", GH + "1")
+                self.assertEqual((rc, res["status"]), (3, "INCOMPLETE"))
+                self.assertIn(want, res["required"][-1]["reason"])
+                self.assertEqual(len(self.gh_diff_calls()), before, "a raw diff was fetched")
+
+    def test_missing_count_or_list_at_cap_is_refused(self):  # KTA-149
+        self.pr(GH + "1", files=2)
+        self.prr.answers["github.com", "/repos/o/r/pulls/1"].pop("changed_files")
+        rc, res, _ = self.go("--created", GH + "1")
+        self.assertIn("cannot be verified", res["required"][-1]["reason"])
+        self.pr(GH + "2", files=2)
+        with mock.patch.object(FakePrr, "GITHUB_FILES_CAP", 2):
+            rc, res, _ = self.go("--created", GH + "2")
+        self.assertIn("may be cut off", res["required"][-1]["reason"])
+
+    def test_malformed_or_unlisted_diff_paths_fail_closed(self):  # KTA-149
+        self.pr(GH + "1", files=1)
+        for what, extra, want in (
+            ("unterminated quote", b'diff --git "a/x b/x\n', "cannot be read unambiguously"),
+            ("bad escape", b'diff --git "a/\\q" "b/\\q"\n', "cannot be read unambiguously"),
+            ("text after quote", b'diff --git "a/x"y "b/x"\n', "cannot be read unambiguously"),
+            ("no b/ path", b"diff --git a/x c/x\n", "cannot be read unambiguously"),
+            ("unlisted file", b"diff --git a/zz b/zz\n--- a/zz\n+++ b/zz\n", "does not"),
+            ("ambiguous split hides a credential", b"diff --git a/x b/.netrc b/x b/.netrc\n", "protected credential"),
+        ):
+            with self.subTest(what):
+                self.diffs[GH + "1"] = diff_of(1) + extra
+                rc, res, _ = self.go("--created", GH + "1")
+                self.assertEqual((rc, res["status"]), (3, "INCOMPLETE"))
+                self.assertNotIn("github.com+o+r+pr1-full.diff", res["members"])
+                self.assertIn(want, res["required"][-1]["reason"])
 
     def test_rules_equal_private_tools_table_and_shared_cases(self):  # KTA-149
         table = os.path.expanduser("~/private-tools/gather-go/internal/gather/credential_paths.json")

@@ -101,6 +101,9 @@ CREDENTIAL_RULES = {
    "Parzival credential directory"
   ]
  ],
+ "env_paths": {
+  "NETRC": "netrc credentials (named by NETRC)"
+ },
  "files": {
   ".config/git/credentials": "Git credential store",
   ".environment/.vault-token": "OpenBao token"
@@ -119,7 +122,9 @@ CREDENTIAL_RULES = {
   ".npmrc",
   ".ssh/id_ed25519",
   ".ssh/id_rsa",
-  ".ssh/id_ecdsa"
+  ".ssh/id_ecdsa",
+  ".authinfo",
+  ".config/git/credentials"
  ],
  "name_patterns": [
   [
@@ -132,17 +137,22 @@ CREDENTIAL_RULES = {
   ]
  ],
  "names": {
+  ".authinfo": "netrc credentials",
+  ".authinfo.gpg": "netrc credentials (encrypted)",
   ".bao": "OpenBao token helper",
   ".boto": "boto credentials",
+  ".curlrc": "curl configuration (may hold credentials or name a netrc file)",
   ".env": "environment secrets file",
   ".git-credentials": "Git credential store",
   ".my.cnf": "MySQL credentials",
   ".netrc": "netrc credentials",
+  ".netrc.gpg": "netrc credentials (encrypted)",
   ".npmrc": "npm credentials",
   ".pgpass": "PostgreSQL credentials",
   ".pypirc": "PyPI credentials",
   ".s3cfg": "S3 credentials",
   ".vault-token": "OpenBao token",
+  "_curlrc": "curl configuration (may hold credentials or name a netrc file)",
   "_netrc": "netrc credentials",
   "credentials.tfrc.json": "Terraform credentials"
  },
@@ -262,6 +272,12 @@ def credential_category(path):
         why = path_credential_category(p)
         if why:
             return why
+    for env, why in CREDENTIAL_RULES.get("env_paths", {}).items():   # the file NETRC names
+        named = os.environ.get(env)
+        if named:
+            na = os.path.abspath(named)
+            if {shown.lower(), os.path.realpath(shown).lower()} & {na.lower(), os.path.realpath(na).lower()}:
+                return why
     try:
         st = os.stat(shown)
     except OSError:
@@ -277,58 +293,111 @@ def credential_category(path):
     return None
 
 
-_DIFF_PATH_LINE = re.compile(rb"^(?:diff --git (.*)|(?:rename|copy) (?:from|to) (.*)|(?:---|\+\+\+) (.*))$", re.M)
+class DiffParseError(Exception):
+    """A diff whose paths cannot be read unambiguously: it is refused, never guessed at (KTA-149)."""
+
+
+_ESCAPES = {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b",
+            b"f": b"\f", b"r": b"\r", b"v": b"\v"}
 
 
 def _git_unquote(raw):
-    """A path as git writes it in a diff header: plain, or in C quotes with octal escapes."""
+    """A path as git writes it in a diff header: plain, or one C-quoted string with octal escapes.
+    Anything else (an unterminated quote, a bad escape, text after the closing quote) raises."""
     if not raw.startswith(b'"'):
         return raw.decode("utf-8", "surrogateescape")
-    out, i, body = bytearray(), 1, raw
-    while i < len(body) and body[i:i + 1] != b'"':
-        c = body[i:i + 1]
-        if c == b"\\" and i + 1 < len(body):
-            nxt = body[i + 1:i + 2]
-            if nxt.isdigit():
-                out.append(int(body[i + 1:i + 4], 8)); i += 4; continue
-            out += {b"n": b"\n", b"t": b"\t", b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b",
-                    b"f": b"\f", b"r": b"\r", b"v": b"\v"}.get(nxt, nxt)
-            i += 2; continue
+    out, i = bytearray(), 1
+    while i < len(raw):
+        c = raw[i:i + 1]
+        if c == b'"':
+            if raw[i + 1:]:
+                raise DiffParseError("text after a quoted path")
+            return bytes(out).decode("utf-8", "surrogateescape")
+        if c == b"\\":
+            nxt = raw[i + 1:i + 2]
+            if re.fullmatch(rb"[0-7]{3}", raw[i + 1:i + 4]):
+                out.append(int(raw[i + 1:i + 4], 8)); i += 4; continue
+            if nxt not in _ESCAPES:
+                raise DiffParseError("a bad escape in a quoted path")
+            out += _ESCAPES[nxt]; i += 2; continue
         out += c; i += 1
-    return bytes(out).decode("utf-8", "surrogateescape")
+    raise DiffParseError("an unterminated quoted path")
 
 
-def _diff_git_paths(rest):
-    """Both paths of a `diff --git a/X b/Y` line; a/ and b/ halves are split where the line allows."""
-    if rest.startswith(b'"'):
-        end = rest.index(b'"', 1)
-        while rest[end - 1:end] == b"\\":
-            end = rest.index(b'"', end + 1)
-        return [_git_unquote(rest[:end + 1]), _git_unquote(rest[end + 1:].strip())]
-    m = re.fullmatch(rb"(a/.*) (b/.*)", rest)
-    return [m.group(1).decode("utf-8", "surrogateescape"), m.group(2).decode("utf-8", "surrogateescape")] if m \
-        else [rest.decode("utf-8", "surrogateescape")]
+def _split_quoted_pair(rest):
+    """Two C-quoted (or one quoted, one plain) paths of a `diff --git` line."""
+    paths, i = [], 0
+    while i < len(rest):
+        if rest[i:i + 1] == b'"':
+            j = i + 1
+            while j < len(rest) and rest[j:j + 1] != b'"':
+                j += 2 if rest[j:j + 1] == b"\\" else 1
+            if j >= len(rest):
+                raise DiffParseError("an unterminated quoted path")
+            paths.append(_git_unquote(rest[i:j + 1])); i = j + 1
+            if rest[i:i + 1] not in (b" ", b""):
+                raise DiffParseError("text after a quoted path")
+        else:
+            j = rest.find(b" ", i) if paths == [] else len(rest)
+            j = len(rest) if j == -1 else j
+            paths.append(_git_unquote(rest[i:j])); i = j
+        if rest[i:i + 1] == b" ":
+            i += 1
+    if len(paths) != 2:
+        raise DiffParseError("a diff --git line without exactly two paths")
+    return paths
+
+
+def _diff_git_candidates(rest):
+    """Every path a `diff --git a/X b/Y` line can mean. Unquoted paths with spaces can be split in more
+    than one place; all splits are returned so that each is checked (an ambiguous line is never
+    narrowed to a guess)."""
+    if b'"' in rest:
+        return _split_quoted_pair(rest)
+    if not rest.startswith(b"a/"):
+        raise DiffParseError("a diff --git line that does not start with a/")
+    cands = []
+    for m in re.finditer(rb" b/", rest):
+        left, right = rest[:m.start()], rest[m.start() + 1:]
+        cands += [left.decode("utf-8", "surrogateescape"), right.decode("utf-8", "surrogateescape")]
+    if not cands:
+        raise DiffParseError("a diff --git line without a b/ path")
+    return cands
+
+
+_HEADER_PATH = re.compile(rb"^(?:(?:rename|copy) (?:from|to) (.*)|(?:---|\+\+\+) (.*))$")
+
+
+def diff_paths(data):
+    """Every path a Git diff names, from its `diff --git`, rename/copy and ---/+++ lines, with a/ and
+    b/ prefixes removed. Raises DiffParseError when any of them cannot be read unambiguously."""
+    names = []
+    for line in data.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            got = _diff_git_candidates(line[len(b"diff --git "):])
+        elif line.startswith((b"rename ", b"copy ", b"--- ", b"+++ ")):
+            m = _HEADER_PATH.match(line)
+            if not m:
+                continue  # "--- " inside a hunk is content, matched only at the header form below
+            raw = (m.group(1) if m.group(1) is not None else m.group(2)).split(b"\t")[0]
+            got = [_git_unquote(raw)]
+        else:
+            continue
+        for n in got:
+            if n == "/dev/null":
+                continue
+            names.append(n[2:] if n[:2] in ("a/", "b/") else n)
+    return list(dict.fromkeys(names))
 
 
 def diff_protected_paths(data):
-    """Each protected credential path a Git diff names: either side of a change, rename or copy, so
-    an added, modified, deleted or renamed credential file counts. Names only; the content is not kept."""
+    """Each protected credential path a Git diff names (either side of a change, rename or copy), with
+    its category. Raises DiffParseError for a diff whose paths are malformed or ambiguous."""
     hits = []
-    for m in _DIFF_PATH_LINE.finditer(data):
-        if m.group(1) is not None:
-            names = _diff_git_paths(m.group(1))
-        else:
-            names = [_git_unquote((m.group(2) or m.group(3)).split(b"\t")[0])]
-        for name in names:
-            if name == "/dev/null":
-                continue
-            # The a/ and b/ prefixes are tried off and on: a path may itself start with "a/".
-            for cand in dict.fromkeys((name[2:] if name[:2] in ("a/", "b/") else name, name)):
-                why = path_credential_category(cand)
-                if why:
-                    if cand not in (p for p, _ in hits):
-                        hits.append((cand, why))
-                    break
+    for name in diff_paths(data):
+        why = path_credential_category(name)
+        if why and name not in (p for p, _ in hits):
+            hits.append((name, why))
     return hits
 
 
@@ -534,6 +603,33 @@ class Forge:
         if not isinstance(found, list) or not all(isinstance(i, dict) for i in found):
             raise ForgeError("the forge's answer is not a list of pull requests")
         return found
+
+    def files(self, pr):
+        """The pull request's complete changed-file list from the forge's files API (prr), before any
+        raw diff is fetched. Refused when it is incomplete, cut off at the cap, or unverifiable (KTA-149)."""
+        prr = self.prr
+        try:
+            ref = prr.PullRef(pr["host"], pr["owner"], pr["repo"], pr["number"])
+            meta, files = prr.fetch_pull(prr.make_api(ref, "anonymous-first", no_input=True), ref)
+        except Exception as exc:
+            raise ForgeError(f"its changed-file list could not be read: {exc or type(exc).__name__}") from None
+        want = meta.get("changed_files") if isinstance(meta, dict) else None
+        if not isinstance(want, int) or isinstance(want, bool):
+            raise ForgeError("its changed-file list cannot be verified: the forge gives no file count")
+        if not isinstance(files, list) or len(files) != want:
+            raise ForgeError(f"its changed-file list is incomplete ({len(files) if isinstance(files, list) else 0} "
+                             f"of {want}), so it cannot be checked for credential files")
+        if len(files) >= getattr(prr, "GITHUB_FILES_CAP", 3000):
+            raise ForgeError("its changed-file list reaches the forge's limit and may be cut off")
+        names = []
+        for f in files:
+            for k in ("filename", "previous_filename"):
+                v = f.get(k) if isinstance(f, dict) else None
+                if k == "filename" and not (isinstance(v, str) and v):
+                    raise ForgeError("its changed-file list has an entry without a usable file name")
+                if isinstance(v, str) and v:
+                    names.append(v)
+        return names
 
     def diff(self, pr):
         """The full diff against the merge base, as bytes, as the forge makes it."""
@@ -843,16 +939,34 @@ def check_diff(data, pr):
             raise ForgeError(f"the diff is cut off: \"{name}\" lacks {lost}")
 
 
+def _refuse_protected(hits):
+    raise ForgeError("refused: the pull request touches protected credential file(s), so its diff "
+                     "is not collected (KTA-149): " + "; ".join(f"{p} ({why})" for p, why in hits))
+
+
 def full_diff(forge, pr):
+    """The forge's full diff, only after a complete changed-file preflight found no protected path, and
+    only if the diff itself names no protected path and no file the preflight did not list (KTA-149).
+    A refused diff is dropped in memory: it is never written, bundled or passed on."""
+    names = forge.files(pr)
+    hits = [(n, w) for n in dict.fromkeys(names) for w in [path_credential_category(n)] if w]
+    if hits:
+        _refuse_protected(hits)
     data = forge.diff(pr)
-    # KTA-149: a diff that names a protected credential file is dropped here, in memory, before it is
-    # checked, written or bundled; only the paths and their categories are reported.
-    hits = diff_protected_paths(data)
+    try:
+        hits = diff_protected_paths(data)
+        unlisted = [n for n in diff_paths(data) if n not in set(names)]
+    except DiffParseError as exc:
+        del data
+        raise ForgeError(f"refused: its diff cannot be read unambiguously ({exc}), so it is not collected "
+                         "(KTA-149)") from None
     if hits:
         del data
-        raise ForgeError("refused: the pull request touches protected credential file(s), so its diff "
-                         "is not collected (KTA-149): "
-                         + "; ".join(f"{p} ({why})" for p, why in hits))
+        _refuse_protected(hits)
+    if unlisted:
+        del data
+        raise ForgeError(f"refused: its diff names {len(unlisted)} file(s) the forge's file list does not, "
+                         "so it is not collected (KTA-149)")
     check_diff(data, pr)
     return data
 
