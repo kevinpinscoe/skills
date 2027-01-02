@@ -162,18 +162,15 @@ Follow the global directives: **ask for each required input directly and one at 
     ```
     Success is `HTTP/2 200` serving the brochure `web/index.html`. If it fails, consult the new repo's RUNBOOK troubleshooting table and the host container logs (`podman logs <site>`).
 
-19. **Add the site to Uptime Kuma** — Append a monitor block to `~/Projects/private/observability/configs/central-stack/uptime-kuma/monitors.yaml` (model on the existing `datagiggle` entry), then apply it:
-    ```yaml
+19. **Add the site to Uptime Kuma.** Do this yourself; never ask Kevin to create the monitor, in the web UI or by running the sync script.
+    - Show Kevin the proposed definition and get his approval before applying it. It goes in the "Websites (public / apex domains)" section of `~/Projects/private/observability/configs/central-stack/uptime-kuma/monitors.yaml`:
+      ```yaml
       - name: <fqdn-slug>
         type: http
         url: https://$FQDN
-    ```
-    ```bash
-    cd ~/Projects/private/observability/configs/central-stack/uptime-kuma
-    ../../..//scripts/sync-kuma-monitors.py            # dry-run preview first
-    ../../..//scripts/sync-kuma-monitors.py --apply    # after confirming the diff
-    ```
-    (Use the repo's actual `sync-kuma-monitors.py` path.) Confirm the new monitor shows the site as UP.
+      ```
+    - Then follow `~/Projects/private/observability/runbooks/uptime-kuma/ADDING-A-MONITOR.md` from start to finish. It is the only copy of the steps, including the exact sync command.
+    - If something blocks you, report the command that failed and its error, and stop. Do not turn it into a manual step for Kevin.
 
 20. **Report** — Summarize what was created: DNS record + Cloudflare zone (and, for a new apex zone, the nameservers Kevin must set at GoDaddy), service-catalog row, Gitea repo + clone path, published OCI image, Woodpecker pipeline status, Ansible changes + deploy result, live-site verification, and the Uptime Kuma monitor. List anything the user must still do by hand (Woodpecker UI activation/secrets, `gitme --rebuild-cache`, any config-repo push awaiting confirmation).
 

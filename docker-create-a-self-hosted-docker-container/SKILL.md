@@ -95,28 +95,15 @@ disable-model-invocation: true
      ```
      Compute `<next-tag>` from `$latest`. Confirm it does not already exist (`git tag | grep -Fx <next-tag>` returns nothing) before creating it.
 
-7. **Add the FQDN to Uptime Kuma monitoring** (`~/Projects/private/observability`). Default to an `http`-type monitor.
-   - Add a monitor entry to the `monitors:` list in `configs/central-stack/uptime-kuma/monitors.yaml`, placing it in the "tool-shed FQDN sites" section to match its dashboard grouping:
+7. **Add the FQDN to Uptime Kuma monitoring.** Do this yourself; never ask Kevin to create the monitor, in the web UI or by running the sync script.
+   - Show Kevin the proposed definition and get his approval before applying it. Default to an `http`-type monitor, in the "tool-shed FQDN sites" section of `~/Projects/private/observability/configs/central-stack/uptime-kuma/monitors.yaml` to match its dashboard grouping:
      ```yaml
      - name: <service-name>
        type: http
        url: https://<service-name>.kevininscoe.com
      ```
-     The shared `defaults:` (interval, `accepted_statuscodes` of 200–399, `telegram-kevin` notification) apply automatically. If the site returns a strict `200` only, add `accepted_statuscodes: ["200-299"]` to the entry.
-   - Sync the YAML to `uptime.kevininscoe.com`. Dry-run is the default and changes nothing; `--apply` is what pushes the monitor live (requires OpenBao unsealed and Tailscale up — creds come from OpenBao `observability/uptime-kuma/admin`):
-     ```bash
-     cd ~/Projects/private/observability
-     # One-time only, if .venv is missing:
-     # python3 -m venv .venv && ./.venv/bin/pip install -r configs/central-stack/uptime-kuma/requirements.txt
-     ./.venv/bin/python scripts/sync-kuma-monitors.py            # preview (dry-run)
-     ./.venv/bin/python scripts/sync-kuma-monitors.py --apply    # create the monitor live
-     ```
-   - Confirm the new monitor goes green in the Kuma UI, then commit and push the YAML so git matches Kuma:
-     ```bash
-     git add configs/central-stack/uptime-kuma/monitors.yaml
-     git commit -m "feat(uptime-kuma): monitor <service-name>.kevininscoe.com"
-     git push
-     ```
+   - Then follow `~/Projects/private/observability/runbooks/uptime-kuma/ADDING-A-MONITOR.md` from start to finish. It is the only copy of the steps, including the exact sync command.
+   - If something blocks you, report the command that failed and its error, and stop. Do not turn it into a manual step for Kevin.
 
 ## Success Criteria
 
@@ -135,4 +122,4 @@ disable-model-invocation: true
 - `/home/containers` is on the shared `containers` group and setgid, so files and directories are created and committed as `kinscoe` with no `sudo` (directive Step 6). Use `sudo -A` (never plain `sudo`) only where root is genuinely needed: a root-owned directory the service requires, root-owned container volumes, `docker` commands, the backup job (which runs as root), and system files such as systemd units and Apache config.
 - Docker Compose only — no bare `docker run` commands.
 - Secrets and credentials go in `.env` files. Never hardcode them.
-- Steps 6 and 7 touch two separate repos outside `/home/containers`: the dashboard is `~/Projects/private/tool-shed` (data-driven from `src/services.ts`; see its CLAUDE.md), and the monitoring source of truth is `~/Projects/private/observability` (`configs/central-stack/uptime-kuma/monitors.yaml`; sync procedure in `runbooks/uptime-kuma/RUNBOOK.md`). Only run these two steps after the container is up, has its FQDN, and has been tested.
+- Steps 6 and 7 touch two separate repos outside `/home/containers`: the dashboard is `~/Projects/private/tool-shed` (data-driven from `src/services.ts`; see its CLAUDE.md), and the monitoring source of truth is `~/Projects/private/observability` (`configs/central-stack/uptime-kuma/monitors.yaml`; procedure in `runbooks/uptime-kuma/ADDING-A-MONITOR.md`). Only run these two steps after the container is up, has its FQDN, and has been tested.
