@@ -332,6 +332,7 @@ sections in `template.md`.
 ```bash
 python3 validate_skills.py          # from the repository root
 python3 test_validate_skills.py     # the validator's own tests
+python3 scripts/test-kuma-monitor-steps.py   # Uptime Kuma steps follow the one procedure (AI-236)
 ```
 
 **Expected output:** the validator ends `N of N owned skills comply` and exits 0; the tests end
