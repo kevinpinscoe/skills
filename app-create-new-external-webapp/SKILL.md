@@ -77,7 +77,8 @@ Follow the global directives: **ask for each required input directly and one at 
    - `web/` — `index.html` plus `assets/css/` and `assets/img/`.
    - `.woodpecker/pipeline.yml` — the CI pipeline (Step 12).
    - `scripts/publish.sh` — the manual-fallback publish script (adapted so `SITE=$FQDN`).
-   - `AGENTS.md`, `PLAN.md`, `mise.toml`, and an FQDN-specific `RUNBOOK.md` modelled on `datagiggle.com/RUNBOOK.md` (swap in the FQDN, image name, chosen host, and production port).
+   - `AGENTS.md`, `mise.toml`, and an FQDN-specific `RUNBOOK.md` modelled on `datagiggle.com/RUNBOOK.md` (swap in the FQDN, image name, chosen host, and production port).
+   - **No `PLAN.md` or `TODO.md`**, even where the template still has one. Remaining work goes on the YouTrack issue from step 5. Design notes worth keeping go in a document named for its subject, such as `design-<topic>.md`.
    Replace every `datagiggle.com` / `datagiggle` / `web1` token with the new FQDN, its OCI image basename, and the chosen host as appropriate.
    The resulting `RUNBOOK.md` must still conform to `~/ai/directives/runbook-template.md`'s structure per `~/ai/directives/when-creating-a-runbook.md` — `datagiggle.com/RUNBOOK.md` is a worked example to copy the shape of, not a substitute for the directive, and may itself have drifted from the current template.
 
